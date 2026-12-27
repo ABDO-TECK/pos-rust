@@ -40,20 +40,20 @@ pub struct RecoveryAuditQuery {
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
-struct UpdateHistoryRow {
-    id: i64,
-    from_version: String,
-    to_version: String,
+pub struct UpdateHistoryRow {
+    pub id: i64,
+    pub from_version: String,
+    pub to_version: String,
     #[sqlx(rename = "type")]
-    update_type: String,
-    source: String,
-    release_tag: Option<String>,
-    status: String,
-    channel: String,
-    files_count: i32,
-    backup_path: Option<String>,
-    error_message: Option<String>,
-    created_at: DateTime<Utc>,
+    pub update_type: String,
+    pub source: String,
+    pub release_tag: Option<String>,
+    pub status: String,
+    pub channel: String,
+    pub files_count: i32,
+    pub backup_path: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
