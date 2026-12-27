@@ -1,10 +1,12 @@
 use std::io::{self, Read};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use pos_core::{detect_channel, APP_VERSION};
 use pos_db::{
-    connect_pool, ensure_initial_admin, reset_password_by_email, run_migrations, seed_defaults,
-    verify_database, DbConfig,
+    connect_pool, ensure_initial_admin, ensure_maintenance_jobs, process_all_pending,
+    process_next_job, reset_password_by_email, run_migrations, seed_defaults, verify_database,
+    DbConfig,
 };
 use pos_runtime::{PostgresMode, RuntimePaths};
 use serde::Deserialize;
@@ -212,9 +214,97 @@ async fn main() -> ExitCode {
                 }
             }
         }
+        "process-jobs" => {
+            let daemon = args.iter().any(|a| a == "--daemon");
+            let max_jobs: usize = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--max="))
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or(100);
+
+            let Ok(cfg) = require_db_config() else {
+                return ExitCode::from(2);
+            };
+            match connect_pool(&cfg).await {
+                Ok(pool) => {
+                    if let Err(err) = ensure_maintenance_jobs(&pool).await {
+                        eprintln!("Failed to ensure maintenance jobs: {err}");
+                        pool.close().await;
+                        return ExitCode::FAILURE;
+                    }
+
+                    if daemon {
+                        let mut processed: usize = 0;
+                        loop {
+                            tokio::select! {
+                                _ = tokio::signal::ctrl_c() => {
+                                    break;
+                                }
+                                res = process_next_job(&pool) => {
+                                    match res {
+                                        Ok(outcome) if outcome.processed => {
+                                            processed += 1;
+                                        }
+                                        Ok(_) => {
+                                            tokio::select! {
+                                                _ = tokio::signal::ctrl_c() => break,
+                                                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                                            }
+                                        }
+                                        Err(err) => {
+                                            eprintln!("Job worker error: {err}");
+                                            tokio::select! {
+                                                _ = tokio::signal::ctrl_c() => break,
+                                                _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        pool.close().await;
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "ok": true,
+                                "action": "process-jobs",
+                                "daemon": true,
+                                "processed": processed
+                            })
+                        );
+                        ExitCode::SUCCESS
+                    } else {
+                        let result = process_all_pending(&pool, max_jobs).await;
+                        pool.close().await;
+                        match result {
+                            Ok(processed) => {
+                                println!(
+                                    "{}",
+                                    serde_json::json!({
+                                        "ok": true,
+                                        "action": "process-jobs",
+                                        "processed": processed
+                                    })
+                                );
+                                ExitCode::SUCCESS
+                            }
+                            Err(err) => {
+                                eprintln!("Job processing failed: {err}");
+                                ExitCode::FAILURE
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    eprintln!("Database connection failed: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         other => {
             eprintln!(
-                "Unknown command: {other}. Available: version, status, migrate, seed, initialize-admin, reset-password, verify-db"
+                "Unknown command: {other}. Available: version, status, migrate, seed, initialize-admin, reset-password, verify-db, process-jobs"
             );
             ExitCode::from(2)
         }

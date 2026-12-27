@@ -61,7 +61,7 @@ async fn system_info_handler() -> Json<ApiResponse<SystemInfoData>> {
     let data = SystemInfoData {
         engine: "rust-axum",
         database: "postgresql",
-        phase: 4,
+        phase: 5,
         version: APP_VERSION,
         channel: detect_channel(APP_VERSION).as_str(),
     };
@@ -69,7 +69,7 @@ async fn system_info_handler() -> Json<ApiResponse<SystemInfoData>> {
     Json(ApiResponse::success("system info", data))
 }
 
-/// Builds the Axum router with security middleware and Phases 1-4 routes.
+/// Builds the Axum router with security middleware and Phases 1-5 routes.
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         // Health & metadata
@@ -154,6 +154,31 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/inventory/{id}", put(routes::inventory::adjust))
         .route("/api/sse/inventory", get(routes::sse::inventory))
         .route("/api/v1/sse/inventory", get(routes::sse::inventory))
+        // Sales & Invoices
+        .route(
+            "/api/v1/sales",
+            get(routes::sales::index).post(routes::sales::store),
+        )
+        .route(
+            "/api/v1/sales/{id}",
+            get(routes::sales::show)
+                .put(routes::sales::update_reserved)
+                .delete(routes::sales::destroy),
+        )
+        .route(
+            "/api/v1/sales/{id}/status",
+            put(routes::sales::update_status),
+        )
+        // Loyalty
+        .route("/api/v1/loyalty/status", get(routes::loyalty::status))
+        .route(
+            "/api/v1/loyalty/{customer_id}/history",
+            get(routes::loyalty::history),
+        )
+        .route(
+            "/api/v1/loyalty/{customer_id}/redeem",
+            post(routes::loyalty::redeem),
+        )
         .layer(axum_middleware::from_fn_with_state(
             state.clone(),
             middleware::csrf::csrf_middleware,
@@ -250,6 +275,6 @@ mod tests {
         let payload: serde_json::Value = serde_json::from_slice(&bytes).expect("valid json");
 
         assert_eq!(payload["data"]["engine"], "rust-axum");
-        assert_eq!(payload["data"]["phase"], 4);
+        assert_eq!(payload["data"]["phase"], 5);
     }
 }

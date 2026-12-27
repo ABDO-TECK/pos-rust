@@ -87,27 +87,30 @@ impl AuthContext {
         &self.client_ip
     }
 
-    pub async fn require_permission(
+    pub async fn has_permission(
         &self,
         state: &AppState,
         permission: &str,
-    ) -> Result<(), ApiError> {
+    ) -> Result<bool, ApiError> {
         if self.user.role == "admin" {
-            return Ok(());
+            return Ok(true);
         }
         if let Some(allowed) = state.perm_cache.get(&self.user.role, permission) {
-            return if allowed {
-                Ok(())
-            } else {
-                Err(ApiError::forbidden("ليست لديك صلاحية لتنفيذ هذا الإجراء"))
-            };
+            return Ok(allowed);
         }
 
         let pool = require_pool(state)?;
         let allowed = role_has_permission(pool, &self.user.role, permission).await?;
         state.perm_cache.set(&self.user.role, permission, allowed);
+        Ok(allowed)
+    }
 
-        if allowed {
+    pub async fn require_permission(
+        &self,
+        state: &AppState,
+        permission: &str,
+    ) -> Result<(), ApiError> {
+        if self.has_permission(state, permission).await? {
             Ok(())
         } else {
             Err(ApiError::forbidden("ليست لديك صلاحية لتنفيذ هذا الإجراء"))

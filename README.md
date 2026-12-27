@@ -2,7 +2,7 @@
 
 نظام نقاط بيع (POS) عربي كامل لسطح مكتب Windows يعمل بدون إنترنت (Offline-First)، أُعيد بناؤه باستخدام **Rust** و **Axum** و **Tauri 2** و **PostgreSQL** مع الحفاظ التام على نفس الهوية البصرية لنظام [ABDO-TECK/pos-desktop](https://github.com/ABDO-TECK/pos-desktop).
 
-> **الحالة الحالية:** الإصدار `0.1.0-alpha.4` — **المرحلة 4 من 10** (الأقسام والمنتجات والمقاسات والباركودات المتعددة ومزامنة الكتالوج بـ HMAC والمخزون وبث SSE الحي عبر PostgreSQL `LISTEN/NOTIFY`).
+> **الحالة الحالية:** الإصدار `0.1.0-alpha.5` — **المرحلة 5 من 10** (محرك المبيعات الكامل مع `sale_idempotency_keys` والفواتير المحجوزة، نظام نقاط الولاء، وطابور المهام الخلفية `job_queue` عبر PostgreSQL `FOR UPDATE SKIP LOCKED`).
 
 ---
 
@@ -12,7 +12,7 @@
 - **`crates/pos-db`**: طبقة قاعدة بيانات **PostgreSQL** باستخدام `sqlx` (مع دعم الترحيلات الآمنة، أقفال استشارية، وعزل الفروع).
 - **`crates/pos-server`**: خادم **Axum** عالي الأداء (REST API `/api/v1/*`، فحوصات الصحة `/api/v1/health`، وبث المخزون اللحظي في المراحل القادمة).
 - **`crates/pos-runtime`**: إدارة مسارات التشغيل (`%APPDATA%\POS System` و `%PROGRAMDATA%\POS System`) وأوضاع تشغيل PostgreSQL (مدمج محمول أو خارجي عبر `DATABASE_URL`).
-- **`crates/pos-cli`**: أداة سطر أوامر للإدارة (`version`, `status`, `migrate`, `seed`, `initialize-admin`, `reset-password`, `verify-db`).
+- **`crates/pos-cli`**: أداة سطر أوامر للإدارة (`version`, `status`, `migrate`, `seed`, `initialize-admin`, `reset-password`, `verify-db`, `process-jobs`).
 - **`src-tauri/`**: غلاف سطح المكتب **Tauri 2** (Windows NSIS installer)، يطلق خادم Axum داخلياً ويعرض جسر IPC آمناً للواجهة.
 - **`frontend/`**: واجهة **React 19 + TypeScript + Vite** مبنية على نفس ملفات CSS والهوية البصرية المستخرجة بالكامل.
 

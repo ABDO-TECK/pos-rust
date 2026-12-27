@@ -55,6 +55,20 @@ impl ApiError {
         Self::new(StatusCode::CONFLICT, ErrorCode::Conflict, message)
     }
 
+    pub fn idempotency_conflict(message: impl Into<String>, errors: Option<Value>) -> Self {
+        let mut err = Self::new(
+            StatusCode::CONFLICT,
+            ErrorCode::IdempotencyConflict,
+            message,
+        );
+        err.errors = errors;
+        err
+    }
+
+    pub fn insufficient_stock(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, ErrorCode::InsufficientStock, message)
+    }
+
     pub fn validation(message: impl Into<String>, errors: Value) -> Self {
         Self::new(
             StatusCode::UNPROCESSABLE_ENTITY,

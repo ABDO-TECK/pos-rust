@@ -1,6 +1,8 @@
 pub mod admin;
 pub mod audit;
 pub mod auth;
+pub mod jobs;
+pub mod loyalty;
 pub mod migrate;
 pub mod roles;
 pub mod seed;
@@ -22,6 +24,15 @@ pub use auth::{
     find_user_by_id, find_user_for_login, generate_random_hex, hash_token_sha256,
     revoke_all_user_sessions_in_tx, revoke_refresh_token, role_has_permission,
     rotate_refresh_token, AuthenticatedUser, RefreshRotation,
+};
+pub use jobs::{
+    dispatch_job, dispatch_job_unique, ensure_maintenance_jobs, find_job, process_all_pending,
+    process_next_job, JobRecord, ProcessJobOutcome,
+};
+pub use loyalty::{
+    earn_loyalty_points, get_loyalty_config, get_loyalty_history, redeem_loyalty_points,
+    LoyaltyConfig, LoyaltyStatusResponse, LoyaltyTransactionRecord, RedeemLoyaltyParams,
+    RedeemLoyaltyResult,
 };
 pub use migrate::run_migrations;
 pub use roles::{ensure_least_privilege_app_role, validate_role_identifier};
