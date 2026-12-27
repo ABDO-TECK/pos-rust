@@ -48,7 +48,7 @@ pub async fn inventory(
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<i64>().ok());
     let start_id = match query.last_id.or(header_last_id) {
-        Some(id) if id > 0 => id,
+        Some(id) if id >= 0 => id,
         _ => sqlx::query_scalar::<_, i64>(
             "SELECT COALESCE(MAX(id), 0) FROM inventory_events WHERE branch_id = $1",
         )
