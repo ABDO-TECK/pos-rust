@@ -103,13 +103,13 @@ struct InvoiceBriefRow {
 }
 
 #[derive(Debug, Serialize)]
-struct TopProductRecord {
-    id: i64,
-    name: String,
-    barcode: Option<String>,
-    total_sold: f64,
-    total_revenue: f64,
-    total_profit: f64,
+pub struct TopProductRecord {
+    pub id: i64,
+    pub name: String,
+    pub barcode: Option<String>,
+    pub total_sold: f64,
+    pub total_revenue: f64,
+    pub total_profit: f64,
 }
 
 #[derive(Debug, sqlx::FromRow)]
