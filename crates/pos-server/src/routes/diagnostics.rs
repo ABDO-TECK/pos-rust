@@ -288,7 +288,10 @@ pub async fn slow_queries(
         }
     }
 
-    Ok(Json(ApiResponse::success("success", Value::Object(results))))
+    Ok(Json(ApiResponse::success(
+        "success",
+        Value::Object(results),
+    )))
 }
 
 /// `GET /api/v1/system/network-info` — returns LAN IPv4 addresses for mobile access.

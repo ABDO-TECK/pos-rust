@@ -146,8 +146,24 @@ fn draw_table_header(surface: &mut krilla::surface::Surface<'_>, font: &Font, y:
     draw_rtl(surface, font, MARGIN_X + 68.0, ty, 9.5, "الرصيد", header_fg);
     draw_rtl(surface, font, MARGIN_X + 148.0, ty, 9.5, "دائن", header_fg);
     draw_rtl(surface, font, MARGIN_X + 225.0, ty, 9.5, "مدين", header_fg);
-    draw_rtl(surface, font, MARGIN_X + 390.0, ty, 9.5, "البيان", header_fg);
-    draw_rtl(surface, font, PAGE_W - MARGIN_X - 8.0, ty, 9.5, "التاريخ", header_fg);
+    draw_rtl(
+        surface,
+        font,
+        MARGIN_X + 390.0,
+        ty,
+        9.5,
+        "البيان",
+        header_fg,
+    );
+    draw_rtl(
+        surface,
+        font,
+        PAGE_W - MARGIN_X - 8.0,
+        ty,
+        9.5,
+        "التاريخ",
+        header_fg,
+    );
 }
 
 /// Renders an A4 Arabic RTL account statement PDF using embedded `XB-Riyaz.ttf`.
@@ -256,7 +272,14 @@ pub fn render_ledger_pdf(input: &LedgerPdfInput) -> Result<Vec<u8>, AppError> {
     for (idx, (label, value, val_color)) in cards.iter().enumerate() {
         let cx = MARGIN_X + idx as f32 * (card_w + card_gap);
         fill_rect(&mut surface, cx, card_y, card_w, card_h, card_bg);
-        fill_rect(&mut surface, cx, card_y + card_h - 0.8, card_w, 0.8, line_color);
+        fill_rect(
+            &mut surface,
+            cx,
+            card_y + card_h - 0.8,
+            card_w,
+            0.8,
+            line_color,
+        );
         draw_rtl(
             &mut surface,
             &font,

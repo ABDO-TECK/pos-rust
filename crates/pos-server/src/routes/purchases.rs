@@ -690,7 +690,13 @@ pub async fn create_bulk(
             ));
         }
         subtotal += line_total;
-        validated_items.push((pid, qty, cost, line_total, item.update_cost.unwrap_or(false)));
+        validated_items.push((
+            pid,
+            qty,
+            cost,
+            line_total,
+            item.update_cost.unwrap_or(false),
+        ));
     }
 
     let discount = parse_dec(
