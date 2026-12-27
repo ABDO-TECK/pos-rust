@@ -12,6 +12,19 @@ const EMBEDDED_DB_USER: &str = "pos_app";
 const EMBEDDED_DB_NAME: &str = "pos_db";
 
 #[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn quiet_command(program: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+#[cfg(target_os = "windows")]
 fn exe_name(base: &str) -> String {
     format!("{base}.exe")
 }
@@ -46,6 +59,9 @@ impl PgBinaries {
             if let Some(parent) = exe_path.parent() {
                 candidates.push(parent.join("runtime").join("postgres").join("bin"));
                 candidates.push(parent.join("postgres").join("bin"));
+                if let Some(grandparent) = parent.parent() {
+                    candidates.push(grandparent.join("runtime").join("postgres").join("bin"));
+                }
             }
         }
 
@@ -75,7 +91,7 @@ impl PgBinaries {
         if path.is_absolute() {
             return path.exists();
         }
-        Command::new(path)
+        quiet_command(path)
             .arg("--version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -188,7 +204,7 @@ impl ManagedPostgres {
             std::fs::write(&pw_file, format!("{}\n", creds.password))
                 .map_err(|err| format!("تعذر كتابة ملف كلمة المرور المؤقت: {err}"))?;
 
-            let init_output = Command::new(&binaries.initdb)
+            let init_output = quiet_command(&binaries.initdb)
                 .arg("-D")
                 .arg(&paths.pgdata_dir)
                 .arg("-U")
@@ -196,6 +212,7 @@ impl ManagedPostgres {
                 .arg("--pwfile")
                 .arg(&pw_file)
                 .arg("--encoding=UTF8")
+                .arg("--no-locale")
                 .arg("--auth=scram-sha-256")
                 .output();
             let _ = std::fs::remove_file(&pw_file);
@@ -207,11 +224,26 @@ impl ManagedPostgres {
             }
         }
 
+        let pid_file = paths.pgdata_dir.join("postmaster.pid");
+        if pid_file.exists() {
+            let status_ok = quiet_command(&binaries.pg_ctl)
+                .arg("-D")
+                .arg(&paths.pgdata_dir)
+                .arg("status")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if !status_ok {
+                let _ = std::fs::remove_file(&pid_file);
+            }
+        }
+
         let port = pick_free_loopback_port()?;
         let log_file = paths.logs_dir.join("postgres.log");
         let opts = format!("-h 127.0.0.1 -p {port} -c listen_addresses=127.0.0.1");
 
-        let start_out = Command::new(&binaries.pg_ctl)
+        let start_out = quiet_command(&binaries.pg_ctl)
             .arg("-D")
             .arg(&paths.pgdata_dir)
             .arg("-l")
@@ -243,7 +275,7 @@ impl ManagedPostgres {
         // Ensure target database exists when connecting with embedded superuser.
         let deadline = Instant::now() + Duration::from_secs(15);
         while Instant::now() < deadline {
-            let check = Command::new(&started.binaries.psql)
+            let check = quiet_command(&started.binaries.psql)
                 .env("PGPASSWORD", &creds.password)
                 .args([
                     "-h",
@@ -265,7 +297,7 @@ impl ManagedPostgres {
                 if out.status.success() {
                     let stdout = String::from_utf8_lossy(&out.stdout);
                     if stdout.trim() != "1" {
-                        let _ = Command::new(&started.binaries.psql)
+                        let _ = quiet_command(&started.binaries.psql)
                             .env("PGPASSWORD", &creds.password)
                             .args([
                                 "-h",
@@ -296,7 +328,7 @@ impl ManagedPostgres {
             return;
         }
         if let Some(pgdata) = &self.pgdata_dir {
-            let _ = Command::new(&self.binaries.pg_ctl)
+            let _ = quiet_command(&self.binaries.pg_ctl)
                 .arg("-D")
                 .arg(pgdata)
                 .arg("-m")

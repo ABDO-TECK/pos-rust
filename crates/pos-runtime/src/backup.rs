@@ -10,6 +10,19 @@ use serde::{Deserialize, Serialize};
 use crate::postgres::PgBinaries;
 use crate::RuntimePaths;
 
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn quiet_command(program: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupSnapshotInfo {
     pub filename: String,
@@ -44,7 +57,7 @@ pub async fn create_backup_bytes(
             let pg_dump = binaries.pg_dump.clone();
             let owned_url = url.to_string();
             let dump_res = tokio::task::spawn_blocking(move || {
-                Command::new(&pg_dump)
+                quiet_command(&pg_dump)
                     .args([
                         "--clean",
                         "--if-exists",
@@ -142,7 +155,7 @@ pub async fn restore_backup_file(
             let owned_url = url.to_string();
             let owned_path = source_path.clone();
             let res = tokio::task::spawn_blocking(move || {
-                Command::new(&psql)
+                quiet_command(&psql)
                     .args(["--set", "ON_ERROR_STOP=1", "--dbname", &owned_url, "--file"])
                     .arg(&owned_path)
                     .output()

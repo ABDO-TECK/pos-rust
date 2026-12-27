@@ -327,6 +327,28 @@ async fn sign_qz_message(
     Ok(signer.sign_digest(&to_sign).ok())
 }
 
+fn resolve_lan_static_dir() -> Option<PathBuf> {
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            let installed = exe_dir.join("frontend");
+            if installed.join("index.html").exists() {
+                return Some(installed);
+            }
+            if let Some(parent) = exe_dir.parent() {
+                let workspace_dist = parent.join("frontend").join("dist");
+                if workspace_dist.join("index.html").exists() {
+                    return Some(workspace_dist);
+                }
+            }
+        }
+    }
+    let fallback = PathBuf::from("frontend/dist");
+    if fallback.join("index.html").exists() {
+        return Some(fallback);
+    }
+    None
+}
+
 #[tauri::command]
 async fn enable_lan_access(state: State<'_, DesktopState>) -> Result<LanAccessStatus, String> {
     if let Some(existing) = state.lan_server.lock().await.as_ref() {
@@ -347,7 +369,7 @@ async fn enable_lan_access(state: State<'_, DesktopState>) -> Result<LanAccessSt
     let bind_addr: SocketAddr = format!("0.0.0.0:{DEFAULT_LAN_PORT}")
         .parse()
         .map_err(|e| format!("{e}"))?;
-    let router = build_router_with_spa(app_state, None);
+    let router = build_router_with_spa(app_state, resolve_lan_static_dir());
     let server = LanHttpsServer::start(bind_addr, &state.paths.config_dir, router).await?;
     let port = server.port();
     *state.lan_server.lock().await = Some(server);

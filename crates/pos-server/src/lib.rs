@@ -68,7 +68,7 @@ async fn system_info_handler() -> Json<ApiResponse<SystemInfoData>> {
     let data = SystemInfoData {
         engine: "rust-axum",
         database: "postgresql",
-        phase: 8,
+        phase: 9,
         version: APP_VERSION,
         channel: detect_channel(APP_VERSION).as_str(),
     };
@@ -456,7 +456,10 @@ mod tests {
         assert_eq!(payload["data"]["critical_failed"], false);
         assert_eq!(payload["data"]["database"], "postgresql");
         assert_eq!(payload["data"]["version"], APP_VERSION);
-        assert_eq!(payload["data"]["channel"], "alpha");
+        assert_eq!(
+            payload["data"]["channel"],
+            detect_channel(APP_VERSION).as_str()
+        );
         assert_eq!(payload["data"]["db_connected"], false);
     }
 
@@ -481,7 +484,7 @@ mod tests {
         let payload: serde_json::Value = serde_json::from_slice(&bytes).expect("valid json");
 
         assert_eq!(payload["data"]["engine"], "rust-axum");
-        assert_eq!(payload["data"]["phase"], 8);
+        assert_eq!(payload["data"]["phase"], 9);
     }
 
     #[tokio::test]

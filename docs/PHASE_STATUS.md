@@ -1,30 +1,31 @@
 # حالة تقدم مراحل التحول (Phase Status)
 
 - **المستودع العام على GitHub:** https://github.com/ABDO-TECK/pos-rust
-- **الإصدار المنشور حالياً:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-alpha.8
+- **الإصدار المنشور حالياً:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-beta.1
 - **المسار المحلي:** `c:\xampp\htdocs\pos-rust`
-- **القناة الحالية:** `alpha`
-- **الإصدار الحالي:** `0.1.0-alpha.8`
-- **المرحلة المكتملة:** المرحلة 8 من 10 — **اكتمال مسار Alpha 100%** (غلاف Tauri 2، PostgreSQL المدمج/الخارجي، Splash & Recovery، LAN HTTPS + Firewall، توقيع QZ Tray، النسخ الاحتياطي وإعادة الضبط، التحديثات والقياسات، `pos-cli serve`، وDocker)
+- **القناة الحالية:** `beta`
+- **الإصدار الحالي:** `0.1.0-beta.1`
+- **المرحلة المكتملة:** المرحلة 9 من 10 — **إطلاق مسار Beta** (مثبّت Inno Setup 6 الشامل بدون متطلبات مسبقة، PostgreSQL 16.9 مدمج ومضغوط، اختبارات E2E شاملة، وتحصين تشغيل Windows)
 
 ---
 
 ## سجل المراحل
 
-### المرحلة 8 — `v0.1.0-alpha.8` (الحالية)
+### المرحلة 9 — `v0.1.0-beta.1` (الحالية)
 - **الحالة:** ✅ تم الإعداد المحلي — قيد التحقق والنشر على GitHub Actions
 - **ما تم تنفيذه:**
-  - رفع الإصدار إلى `0.1.0-alpha.8` عبر جميع الملفات الخمسة.
-  - إضافة محرك النسخ الاحتياطي والاستعادة SQL الخالص وإعادة ضبط المصنع في `crates/pos-db/src/backup.rs`.
-  - بناء وحدات `pos-runtime`: إدارة `PostgreSQL` المحمول/الخارجي (`postgres.rs`)، شهادات `LAN TLS` عبر `rcgen`/`rustls` (`tls.rs`)، قواعد جدار حماية Windows (`firewall.rs`)، توقيع `QZ Tray` بـ RSA-2048/SHA-512 (`qz_signing.rs`)، إدارة النسخ الاحتياطي والاستعادة (`backup.rs`)، ومحرك فحص التحديثات و`SemVer` و`SHA-256` (`updater.rs`).
-  - إضافة مسارات `/api/v1/backup` و`/api/v1/qz/{cert,sign}` و`/api/v1/updates/*` و`/api/v1/telemetry/updates` و`/api/v1/admin/fleet/*` و`/api/v1/admin/updates/recovery/*` في `pos-server` مع خدمة `LanHttpsServer` وتقديم SPA ثابت.
-  - إكمال غلاف Tauri 2 (`src-tauri/src/lib.rs`) مع شاشات `splash.html` و`recovery.html` المطابقة للمرجع البصري `docs/VISUAL_IDENTITY.md` §9–10 وتوصيل جسر `bridge.ts` و`NetworkAccessSection.tsx`.
-  - إضافة أمر `pos-cli serve` وملفات النشر عبر Docker (`Dockerfile`، `docker-compose.yml`، `.dockerignore`).
-  - إضافة اختبارات تكامل شاملة في `crates/pos-server/tests/api_phase8.rs`.
-- **الخطوة القادمة (المرحلة 9 — `v0.1.0-beta.1`):**
-  - الدخول في مسار **Beta**: اختبارات E2E شاملة لجميع الميزات (البيع، الأوفلاين، الطباعة، LAN، النسخ الاحتياطي والاستعادة، الترقية، الأداء) وإضافة أي مميزات جديدة مطلوبة قبل الإطلاق المستقر `v1.0.0`.
+  - رفع الإصدار إلى `0.1.0-beta.1` عبر جميع الملفات الخمسة وتحديث قناة `bridge.ts` واختبارات `pos-core`/`pos-server`.
+  - تحسين حجم ملفات release في `Cargo.toml` (`opt-level = "s"`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`, `panic = "abort"`) وإزالة التبعيات غير المستخدمة من `pos-core`.
+  - تحصين تشغيل Windows: منع نوافذ console السوداء (`CREATE_NO_WINDOW`) في `postgres.rs` و`firewall.rs` و`backup.rs`، تهيئة UTF-8 آمنة مع `--no-locale`، إزالة `postmaster.pid` التالف تلقائياً، اكتشاف `runtime\postgres\bin` من `{app}\bin\pos-cli.exe`، وتقديم واجهة React SPA عبر `LanHttpsServer`.
+  - إصلاح `export_sql_backup` بإزالة `OVERRIDING SYSTEM VALUE` وترتيب التصدير حسب `parent_product_id NULLS FIRST, id ASC`.
+  - إضافة حزمة اختبارات E2E كاملة في `crates/pos-server/tests/e2e_beta.rs` (المصادقة، الكتالوج والمزامنة، البيع والتكرار والولاء، المشتريات والمصروفات، PDF عربي، التقارير الخمسة، النسخ الاحتياطي والاستعادة الكاملة، إعادة ضبط المصنع، وخادم LAN HTTPS مع SPA).
+  - إنشاء مثبّت **Inno Setup 6** الشامل (`installer/pos-desktop.iss`) وسكربتات التجهيز والاختبار (`scripts/prepare-windows-installer.ps1`, `scripts/smoke-embedded-postgres.ps1`, `scripts/verify-inno-installer.ps1`) ودليل التثبيت (`docs/INSTALLATION.md`).
+  - تحديث `.github/workflows/release.yml` لبناء واختبار ونشر `POS-Desktop-Setup-0.1.0-beta.1-x64.exe` تلقائياً كـ **Pre-release (`beta`)**.
+- **الخطوة القادمة:**
+  - البقاء في مسار **Beta** واختبار المثبّت والتطبيق عملياً، وإصدار تحديثات `v0.1.0-beta.x` لأي ملاحظات أو مميزات جديدة حتى يؤكد المستخدم الانتقال إلى `v1.0.0` (`stable`).
 
 ### المراحل المكتملة سابقاً
+- **المرحلة 8 (`v0.1.0-alpha.8` — اكتمال Alpha 100%):** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-alpha.8
 - **المرحلة 7 (`v0.1.0-alpha.7`):** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-alpha.7
 - **المرحلة 6 (`v0.1.0-alpha.6`):** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-alpha.6
 - **المرحلة 5 (`v0.1.0-alpha.5`):** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-alpha.5

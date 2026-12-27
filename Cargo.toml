@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0-alpha.8"
+version = "0.1.0-beta.1"
 edition = "2021"
 license = "MIT"
 authors = ["ABDO-TECK"]
@@ -53,3 +53,10 @@ pos-core = { path = "crates/pos-core" }
 pos-db = { path = "crates/pos-db" }
 pos-server = { path = "crates/pos-server" }
 pos-runtime = { path = "crates/pos-runtime" }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

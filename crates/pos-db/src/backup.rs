@@ -108,7 +108,14 @@ pub async fn export_sql_backup(pool: &PgPool) -> Result<String, AppError> {
             .collect::<Vec<_>>()
             .join(" || ', ' || ");
 
-        let select_sql = format!("SELECT ({quoted_exprs}) AS values_sql FROM \"{table}\"");
+        let order_by = if *table == "products" {
+            " ORDER BY parent_product_id NULLS FIRST, id ASC"
+        } else if columns.iter().any(|c| c == "id") {
+            " ORDER BY id ASC"
+        } else {
+            ""
+        };
+        let select_sql = format!("SELECT ({quoted_exprs}) AS values_sql FROM \"{table}\"{order_by}");
         let rows = sqlx::query(&select_sql)
             .fetch_all(pool)
             .await
@@ -125,7 +132,7 @@ pub async fn export_sql_backup(pool: &PgPool) -> Result<String, AppError> {
                 .map_err(|err| AppError::Database(err.to_string()))?;
             let _ = writeln!(
                 dump,
-                "INSERT INTO \"{table}\" ({col_list}) OVERRIDING SYSTEM VALUE VALUES ({values_sql});"
+                "INSERT INTO \"{table}\" ({col_list}) VALUES ({values_sql});"
             );
         }
 

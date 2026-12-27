@@ -43,6 +43,6 @@ mod tests {
         assert_eq!(detect_channel("0.1.0-alpha.1"), ReleaseChannel::Alpha);
         assert_eq!(detect_channel("v0.1.0-beta.2"), ReleaseChannel::Beta);
         assert_eq!(detect_channel("1.0.0"), ReleaseChannel::Stable);
-        assert_eq!(detect_channel(APP_VERSION), ReleaseChannel::Alpha);
+        assert_eq!(detect_channel(APP_VERSION), ReleaseChannel::Beta);
     }
 }

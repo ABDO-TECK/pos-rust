@@ -30,6 +30,8 @@ src-tauri/gen/schemas/
 pgdata/
 backups/
 release-artifacts/
+installer-cache/
+installer-staging/
 SHA256SUMS.txt
 
 # OS / Editor

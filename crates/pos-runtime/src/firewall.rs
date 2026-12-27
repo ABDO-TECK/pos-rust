@@ -4,6 +4,17 @@ use std::path::Path;
 const FLAG_VERSION: &str = "configured-v5-rust-tls-local-subnet";
 
 #[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(target_os = "windows")]
+fn netsh_command() -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new("netsh");
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+#[cfg(target_os = "windows")]
 fn rule_name(port: u16) -> String {
     format!("POS System - SSL Port {port}")
 }
@@ -28,7 +39,7 @@ pub fn configure_lan_firewall(config_dir: &Path, port: u16) -> Result<bool, Stri
         }
 
         let name = rule_name(port);
-        let _ = std::process::Command::new("netsh")
+        let _ = netsh_command()
             .args([
                 "advfirewall",
                 "firewall",
@@ -38,7 +49,7 @@ pub fn configure_lan_firewall(config_dir: &Path, port: u16) -> Result<bool, Stri
             ])
             .status();
 
-        let status = std::process::Command::new("netsh")
+        let status = netsh_command()
             .args([
                 "advfirewall",
                 "firewall",
@@ -78,7 +89,7 @@ pub fn remove_lan_firewall(config_dir: &Path, port: u16) -> Result<bool, String>
     {
         let flag_path = config_dir.join("firewall-configured.flag");
         let name = rule_name(port);
-        let status = std::process::Command::new("netsh")
+        let status = netsh_command()
             .args([
                 "advfirewall",
                 "firewall",

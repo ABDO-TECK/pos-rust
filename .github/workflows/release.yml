@@ -115,7 +115,7 @@ jobs:
           cargo run -p pos-cli -- process-jobs
 
   build-windows:
-    name: Build Windows x64 NSIS Installer
+    name: Build Windows x64 Inno Setup Installer (Self-Contained)
     needs: verify
     runs-on: windows-latest
     steps:
@@ -141,35 +141,110 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Cache Windows installer prerequisites
+        uses: actions/cache@v4
+        with:
+          path: installer-cache
+          key: windows-installer-prereqs-pg16.9-v1
+
       - name: Run Rust workspace tests
         run: cargo test --workspace
 
       - name: Build pos-cli release binary
         run: cargo build --release -p pos-cli
 
-      - name: Build Tauri 2 Windows NSIS installer
-        run: npx tauri build --bundles nsis
+      - name: Build Tauri 2 Windows release binary (no bundle)
+        run: npx tauri build --no-bundle
+
+      - name: Prepare staged Windows installer payload (trimmed PG16 + prereqs)
+        shell: pwsh
+        run: ./scripts/prepare-windows-installer.ps1 -Version "${{ needs.verify.outputs.version }}"
+
+      - name: Smoke-test trimmed embedded PostgreSQL 16 runtime
+        shell: pwsh
+        run: ./scripts/smoke-embedded-postgres.ps1 -StagingDir installer-staging
+
+      - name: Compile self-contained Inno Setup 6 installer
+        shell: pwsh
+        run: |
+          $isccCandidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host "Inno Setup 6 not found, installing via Chocolatey..."
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Failed to install Inno Setup 6" }
+            $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            throw "Could not locate ISCC.exe after installation"
+          }
+          Write-Host "Using Inno Setup compiler: $iscc"
+
+          $innoDir = Split-Path -Parent $iscc
+          $arabicCandidates = @(
+            (Join-Path $innoDir "Languages\Arabic.isl"),
+            (Join-Path $innoDir "Languages\Unofficial\Arabic.isl"),
+            (Join-Path (Get-Location).Path "installer-cache\Arabic.isl")
+          )
+          $arabicIsl = $arabicCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $arabicIsl) {
+            try {
+              $dlPath = Join-Path (Get-Location).Path "installer-cache\Arabic.isl"
+              New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dlPath) | Out-Null
+              Invoke-WebRequest -Uri "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/Arabic.isl" -OutFile $dlPath -UseBasicParsing -TimeoutSec 30
+              if ((Test-Path $dlPath) -and ((Get-Item $dlPath).Length -gt 1000)) {
+                $arabicIsl = $dlPath
+              }
+            } catch {
+              Write-Warning "Could not download Arabic.isl, continuing with English wizard only: $($_.Exception.Message)"
+            }
+          }
+
+          $version = "${{ needs.verify.outputs.version }}"
+          $staging = Join-Path (Get-Location).Path "installer-staging"
+          $outDir = Join-Path (Get-Location).Path "release-artifacts"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $argsList = @(
+            "/DMyAppVersion=$version",
+            "/DStagingDir=$staging",
+            "/DOutputDir=$outDir"
+          )
+          if ($arabicIsl) {
+            Write-Host "Including Arabic language file: $arabicIsl"
+            $argsList += "/DArabicIslPath=$arabicIsl"
+          }
+          $argsList += "installer\pos-desktop.iss"
+
+          & $iscc @argsList
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC.exe failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Verify Inno Setup silent install, layout, CLI, and uninstall
+        shell: pwsh
+        run: |
+          $version = "${{ needs.verify.outputs.version }}"
+          $setupExe = "release-artifacts\POS-Desktop-Setup-$version-x64.exe"
+          ./scripts/verify-inno-installer.ps1 -InstallerPath $setupExe -ExpectedVersion $version
 
       - name: Collect release artifacts and SHA256SUMS
         shell: pwsh
         run: |
           $out = "release-artifacts"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
-
-          $nsisFiles = Get-ChildItem "target/release/bundle/nsis" -Filter "*.exe" -ErrorAction Stop
-          foreach ($f in $nsisFiles) {
-            Copy-Item $f.FullName (Join-Path $out $f.Name) -Force
-          }
-
           Copy-Item "target/release/pos-cli.exe" (Join-Path $out "pos-cli.exe") -Force
 
-          $sums = Get-ChildItem $out -File | Sort-Object Name | ForEach-Object {
+          $sums = Get-ChildItem $out -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name | ForEach-Object {
             $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower()
             "$hash  $($_.Name)"
           }
           $sums | Set-Content -Path (Join-Path $out "SHA256SUMS.txt") -Encoding ascii
 
-          Get-ChildItem $out | Format-Table Name, Length -AutoSize
+          Get-ChildItem $out | Format-Table Name, @{Name="SizeMB";Expression={[math]::Round($_.Length/1MB,2)}}, Length -AutoSize
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
@@ -190,9 +265,13 @@ jobs:
           $tag = "v$env:VERSION"
           $notes = @(
             "## POS Desktop Rust + PostgreSQL - $tag ($env:CHANNEL)"
-            ""
-            "- Automated build and verification completed on GitHub Actions."
-            '- Includes Windows x64 NSIS installer, `pos-cli.exe`, and `SHA256SUMS.txt`.'
+            ''
+            '- First **Beta** release with a **self-contained, zero-prerequisite Inno Setup 6 Windows x64 installer**.'
+            '- Bundles trimmed embedded **PostgreSQL 16.9** (with `pg_trgm`), **VC++ 2015-2022 x64 Redistributable**, and **WebView2 Runtime** (silent registry-checked installs).'
+            '- Installs a professional multi-folder layout under `C:\Program Files\POS Desktop` while keeping data safe in `C:\ProgramData\POS System` and `%APPDATA%\POS System`.'
+            '- Maximum LZMA2 ultra64 solid compression + Rust release size optimizations (`opt-level = "s"`, thin LTO, stripped symbols).'
+            '- Verified on GitHub Actions with full Beta E2E suite, embedded PG16 smoke test, and silent install/uninstall verification.'
+            ('- Includes `POS-Desktop-Setup-' + $env:VERSION + '-x64.exe`, `pos-cli.exe`, and `SHA256SUMS.txt`.')
           ) -join "`n"
           $notesFile = "release-notes.md"
           $notes | Set-Content -Path $notesFile -Encoding utf8
