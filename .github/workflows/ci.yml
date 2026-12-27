@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version-and-frontend:
+    name: Version & Frontend Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+
+      - name: Verify version synchronization
+        run: npm run check:version
+
+      - name: Typecheck frontend
+        run: npm run frontend:typecheck
+
+      - name: Build frontend
+        run: npm run frontend:build
+
+  rust-ci:
+    name: Rust Format, Clippy, Tests & PostgreSQL 16
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pos_test
+          POSTGRES_PASSWORD: pos_test_pass
+          POSTGRES_DB: pos_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U pos_test -d pos_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      DATABASE_URL: postgres://pos_test:pos_test_pass@localhost:5432/pos_test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            pkg-config
+
+      - name: Setup Node.js 22 (for frontendDist check)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build minimal frontend assets for Tauri context
+        run: |
+          npm --prefix frontend ci
+          npm run frontend:build
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests (with PostgreSQL 16)
+        run: cargo test --workspace
+
+      - name: Smoke test pos-cli
+        run: |
+          cargo run -p pos-cli -- version
+          cargo run -p pos-cli -- status
+          cargo run -p pos-cli -- verify-db

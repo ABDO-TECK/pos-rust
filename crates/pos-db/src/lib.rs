@@ -1,0 +1,96 @@
+use std::fmt;
+use std::time::Duration;
+
+use pos_core::AppError;
+use sqlx::postgres::PgPoolOptions;
+pub use sqlx::PgPool;
+
+/// PostgreSQL connection configuration. Password is always redacted in `Debug`.
+#[derive(Clone)]
+pub struct DbConfig {
+    database_url: String,
+    pub max_connections: u32,
+    pub acquire_timeout: Duration,
+}
+
+impl fmt::Debug for DbConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DbConfig")
+            .field("database_url", &"<redacted>")
+            .field("max_connections", &self.max_connections)
+            .field("acquire_timeout", &self.acquire_timeout)
+            .finish()
+    }
+}
+
+impl DbConfig {
+    pub fn new(database_url: impl Into<String>) -> Self {
+        Self {
+            database_url: database_url.into(),
+            max_connections: 10,
+            acquire_timeout: Duration::from_secs(5),
+        }
+    }
+
+    /// Reads `DATABASE_URL` from the environment if present and non-empty.
+    pub fn from_env() -> Option<Self> {
+        let url = std::env::var("DATABASE_URL").ok()?;
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        Some(Self::new(trimmed.to_string()))
+    }
+
+    pub fn database_url(&self) -> &str {
+        &self.database_url
+    }
+}
+
+impl Default for DbConfig {
+    fn default() -> Self {
+        Self::new("postgres://postgres:postgres@127.0.0.1:5432/pos_db")
+    }
+}
+
+/// Opens a pooled PostgreSQL connection using `sqlx`.
+pub async fn connect_pool(config: &DbConfig) -> Result<PgPool, AppError> {
+    PgPoolOptions::new()
+        .max_connections(config.max_connections)
+        .acquire_timeout(config.acquire_timeout)
+        .connect(config.database_url())
+        .await
+        .map_err(|err| AppError::Database(err.to_string()))
+}
+
+/// Verifies PostgreSQL connectivity with a lightweight `SELECT 1` probe.
+pub async fn check_health(pool: &PgPool) -> Result<(), AppError> {
+    sqlx::query_scalar::<_, i32>("SELECT 1")
+        .fetch_one(pool)
+        .await
+        .map(|_| ())
+        .map_err(|err| AppError::Database(err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_redacts_database_url() {
+        let cfg = DbConfig::new("postgres://admin:super_secret_pw@localhost/pos_db");
+        let debug_str = format!("{cfg:?}");
+        assert!(!debug_str.contains("super_secret_pw"));
+        assert!(debug_str.contains("<redacted>"));
+    }
+
+    #[tokio::test]
+    async fn connects_and_checks_health_when_database_url_is_set() {
+        let Some(cfg) = DbConfig::from_env() else {
+            return;
+        };
+        let pool = connect_pool(&cfg).await.expect("connect to postgres");
+        check_health(&pool).await.expect("select 1 health check");
+        pool.close().await;
+    }
+}

@@ -1,0 +1,203 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify Tag, Frontend, Rust & PostgreSQL 16
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      is_tag: ${{ steps.meta.outputs.is_tag }}
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pos_test
+          POSTGRES_PASSWORD: pos_test_pass
+          POSTGRES_DB: pos_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U pos_test -d pos_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      DATABASE_URL: postgres://pos_test:pos_test_pass@localhost:5432/pos_test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve and validate release metadata
+        id: meta
+        run: |
+          VERSION=$(tr -d '[:space:]' < VERSION)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            EXPECTED="v$VERSION"
+            if [[ "$TAG" != "$EXPECTED" ]]; then
+              echo "Tag mismatch: got $TAG, expected $EXPECTED"
+              exit 1
+            fi
+            echo "is_tag=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_tag=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [[ "$VERSION" == *-alpha* ]]; then
+            echo "channel=alpha" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$VERSION" == *-beta* ]]; then
+            echo "channel=beta" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "channel=stable" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify manifests and build frontend
+        run: |
+          npm ci
+          npm --prefix frontend ci
+          npm run check:version
+          npm run frontend:typecheck
+          npm run frontend:build
+
+      - name: Install Linux Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            pkg-config
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run fmt, clippy, and tests
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+          cargo run -p pos-cli -- verify-db
+
+  build-windows:
+    name: Build Windows x64 NSIS Installer
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies and build frontend
+        run: |
+          npm ci
+          npm --prefix frontend ci
+          npm run check:version
+          npm run frontend:typecheck
+          npm run frontend:build
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Build pos-cli release binary
+        run: cargo build --release -p pos-cli
+
+      - name: Build Tauri 2 Windows NSIS installer
+        run: npx tauri build --bundles nsis
+
+      - name: Collect release artifacts and SHA256SUMS
+        shell: pwsh
+        run: |
+          $out = "release-artifacts"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+
+          $nsisFiles = Get-ChildItem "target/release/bundle/nsis" -Filter "*.exe" -ErrorAction Stop
+          foreach ($f in $nsisFiles) {
+            Copy-Item $f.FullName (Join-Path $out $f.Name) -Force
+          }
+
+          Copy-Item "target/release/pos-cli.exe" (Join-Path $out "pos-cli.exe") -Force
+
+          $sums = Get-ChildItem $out -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower()
+            "$hash  $($_.Name)"
+          }
+          $sums | Set-Content -Path (Join-Path $out "SHA256SUMS.txt") -Encoding ascii
+
+          Get-ChildItem $out | Format-Table Name, Length -AutoSize
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-${{ needs.verify.outputs.version }}
+          path: release-artifacts/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: needs.verify.outputs.is_tag == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          CHANNEL: ${{ needs.verify.outputs.channel }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+        run: |
+          $tag = "v$VERSION"
+          $notes = @(
+            "## POS Desktop Rust + PostgreSQL — $tag ($CHANNEL)"
+            ""
+            "- Automated build and verification completed on GitHub Actions."
+            "- Includes Windows x64 NSIS installer, `pos-cli.exe`, and `SHA256SUMS.txt`."
+          ) -join "`n"
+          $notesFile = "release-notes.md"
+          $notes | Set-Content -Path $notesFile -Encoding utf8
+
+          $assets = (Get-ChildItem "release-artifacts" -File | Select-Object -ExpandProperty FullName)
+          $args = @("release", "create", $tag) + $assets + @("--title", "POS Desktop $tag", "--notes-file", $notesFile)
+          if ($PRERELEASE -eq "true") {
+            $args += "--prerelease"
+          } else {
+            $args += "--latest"
+          }
+
+          gh @args
