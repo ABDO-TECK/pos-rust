@@ -123,7 +123,10 @@ async fn login_and_change_if_needed(
     .await;
     assert_eq!(status, StatusCode::OK);
     let new_token = extract_set_cookie_value(&headers, "pos_token").expect("new pos_token");
-    (format!("XSRF-TOKEN={xsrf_nonce}; pos_token={new_token}"), xsrf_sig)
+    (
+        format!("XSRF-TOKEN={xsrf_nonce}; pos_token={new_token}"),
+        xsrf_sig,
+    )
 }
 
 async fn cleanup_phase5(pool: &PgPool) {
@@ -182,9 +185,7 @@ async fn phase5_sales_idempotency_reserved_loyalty_and_job_queue() {
     seed_defaults(&pool).await.expect("seed");
     cleanup_phase5(&pool).await;
 
-    let admin_seed = ensure_initial_admin(&pool)
-        .await
-        .expect("bootstrap admin");
+    let admin_seed = ensure_initial_admin(&pool).await.expect("bootstrap admin");
     let admin_email = admin_seed.email.expect("admin email");
     let admin_temp_pw = admin_seed.password.expect("admin temp pw");
 
@@ -198,8 +199,7 @@ async fn phase5_sales_idempotency_reserved_loyalty_and_job_queue() {
     let app = build_router(AppState::with_db(pool.clone(), server_cfg));
 
     let (admin_cookie, admin_csrf) =
-        login_and_change_if_needed(&app, &admin_email, &admin_temp_pw, "AdminP@ss1234", true)
-            .await;
+        login_and_change_if_needed(&app, &admin_email, &admin_temp_pw, "AdminP@ss1234", true).await;
 
     // Create cashier user
     let cashier_email = "cashier5@pos.local";
@@ -563,7 +563,10 @@ async fn phase5_sales_idempotency_reserved_loyalty_and_job_queue() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(show_body["data"]["items"][0]["product_name"], "شاي أخضر فاخر");
+    assert_eq!(
+        show_body["data"]["items"][0]["product_name"],
+        "شاي أخضر فاخر"
+    );
 
     // 8. Delete invoice restores stock & logs audit_logs
     let (status, _, _) = send_json(

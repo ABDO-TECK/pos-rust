@@ -720,12 +720,9 @@ fn idempotency_response(
             let status = StatusCode::from_u16(code).unwrap_or(StatusCode::OK);
             Ok((status, Json(ApiResponse::success(message, data))).into_response())
         }
-        IdempotencyResolution::Conflict(msg) | IdempotencyResolution::Pending(msg) => {
-            Err(ApiError::idempotency_conflict(
-                msg.clone(),
-                Some(json!({ "idempotency_key": [msg] })),
-            ))
-        }
+        IdempotencyResolution::Conflict(msg) | IdempotencyResolution::Pending(msg) => Err(
+            ApiError::idempotency_conflict(msg.clone(), Some(json!({ "idempotency_key": [msg] }))),
+        ),
         IdempotencyResolution::Missing => Err(ApiError::internal("Idempotency state missing")),
     }
 }
@@ -904,7 +901,10 @@ async fn record_customer_ledger_tx(
     } else {
         ""
     };
-    let debit_desc = format!("فاتورة بيع #{}{payment_desc}{status_marker}", params.invoice_id);
+    let debit_desc = format!(
+        "فاتورة بيع #{}{payment_desc}{status_marker}",
+        params.invoice_id
+    );
 
     sqlx::query(
         "INSERT INTO customer_ledger
