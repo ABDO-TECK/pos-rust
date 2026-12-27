@@ -81,13 +81,12 @@ async fn migrations_seeds_triggers_branch_isolation_and_admin_lifecycle() {
             .await
             .expect("insert branch 2");
 
-    let customer_id: i64 = sqlx::query_scalar(
-        "INSERT INTO customers (branch_id, name) VALUES (1, $1) RETURNING id",
-    )
-    .bind("عميل فرع 1")
-    .fetch_one(&pool)
-    .await
-    .expect("insert customer in branch 1");
+    let customer_id: i64 =
+        sqlx::query_scalar("INSERT INTO customers (branch_id, name) VALUES (1, $1) RETURNING id")
+            .bind("عميل فرع 1")
+            .fetch_one(&pool)
+            .await
+            .expect("insert customer in branch 1");
 
     let cross_branch_result = sqlx::query(
         "INSERT INTO customer_ledger (branch_id, customer_id, type, amount, description)
