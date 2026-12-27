@@ -121,25 +121,26 @@ pub fn list_backups(backups_dir: &Path) -> Vec<BackupSnapshotInfo> {
 
 /// Restores a SQL backup file after saving a mandatory safety snapshot first.
 pub async fn restore_backup_file(
-    pool: &PgPool,
-    database_url: Option<&str>,
-    backups_dir: &Path,
-    source_path: &Path,
+    pool: PgPool,
+    database_url: Option<String>,
+    backups_dir: std::path::PathBuf,
+    source_path: std::path::PathBuf,
 ) -> Result<String, String> {
     if !source_path.exists() {
         return Err("ملف النسخة الاحتياطية غير موجود".to_string());
     }
-    let (safety_name, _) = create_backup_bytes(pool, database_url, backups_dir).await?;
+    let (safety_name, _) =
+        create_backup_bytes(&pool, database_url.as_deref(), &backups_dir).await?;
 
-    let sql_content = std::fs::read_to_string(source_path)
+    let sql_content = std::fs::read_to_string(&source_path)
         .map_err(|err| format!("تعذر قراءة ملف النسخة الاحتياطية: {err}"))?;
 
     let binaries = PgBinaries::discover();
-    let used_psql = if let Some(url) = database_url.filter(|u| !u.trim().is_empty()) {
+    let used_psql = if let Some(url) = database_url.as_deref().filter(|u| !u.trim().is_empty()) {
         if PgBinaries::is_available(&binaries.psql) && sql_content.contains("\\connect") {
             let psql = binaries.psql.clone();
             let owned_url = url.to_string();
-            let owned_path = source_path.to_path_buf();
+            let owned_path = source_path.clone();
             let res = tokio::task::spawn_blocking(move || {
                 Command::new(&psql)
                     .args(["--set", "ON_ERROR_STOP=1", "--dbname", &owned_url, "--file"])
@@ -166,7 +167,7 @@ pub async fn restore_backup_file(
     };
 
     if !used_psql {
-        restore_sql_backup(pool, &sql_content)
+        restore_sql_backup(&pool, &sql_content)
             .await
             .map_err(|err| err.to_string())?;
     }

@@ -107,17 +107,17 @@ impl DesktopState {
         }
     }
 
-    async fn set_status(&self, stage: &str, message: &str) {
+    async fn set_status(&self, stage: &'static str, message: &'static str) {
         let mut guard = self.startup_status.lock().await;
         guard.stage = stage.to_string();
         guard.message = message.to_string();
     }
 
-    async fn record_failure(&self, stage: &str, message: String) {
+    async fn record_failure(&self, stage: String, message: String) {
         let mode = PostgresMode::from_env();
         let mut guard = self.recovery_state.lock().await;
         *guard = Some(RecoveryState {
-            stage: stage.to_string(),
+            stage,
             message,
             timestamp: Utc::now().to_rfc3339(),
             postgres_mode: mode.as_str().to_string(),
@@ -126,7 +126,7 @@ impl DesktopState {
     }
 }
 
-async fn bootstrap_runtime(desktop: &DesktopState) -> Result<String, (String, String)> {
+async fn bootstrap_runtime(desktop: DesktopState) -> Result<String, (String, String)> {
     desktop
         .set_status("directories", "جاري تجهيز مجلدات البيانات...")
         .await;
@@ -276,7 +276,8 @@ async fn get_recovery_diagnostics(
 
 #[tauri::command]
 async fn retry_startup(app: AppHandle, state: State<'_, DesktopState>) -> Result<bool, String> {
-    match bootstrap_runtime(&state).await {
+    let desktop = state.inner().clone();
+    match bootstrap_runtime(desktop.clone()).await {
         Ok(_) => {
             if let Some(main_win) = app.get_webview_window("main") {
                 let _ = main_win.eval("window.location.href = 'index.html';");
@@ -284,7 +285,7 @@ async fn retry_startup(app: AppHandle, state: State<'_, DesktopState>) -> Result
             Ok(true)
         }
         Err((stage, msg)) => {
-            state.record_failure(&stage, msg.clone()).await;
+            desktop.record_failure(stage, msg.clone()).await;
             Err(msg)
         }
     }
@@ -473,10 +474,10 @@ async fn restore_backup_from_path(
         .as_ref()
         .and_then(|s| s.database_url.clone());
     restore_backup_file(
-        &pool,
-        db_url.as_deref(),
-        &state.paths.backups_dir,
-        &PathBuf::from(path),
+        pool,
+        db_url,
+        state.paths.backups_dir.clone(),
+        PathBuf::from(path),
     )
     .await
 }
@@ -525,14 +526,14 @@ pub fn run() {
             let handle = app.handle().clone();
             let boot_state = desktop_state.clone();
             tauri::async_runtime::spawn(async move {
-                match bootstrap_runtime(&boot_state).await {
+                match bootstrap_runtime(boot_state.clone()).await {
                     Ok(url) => {
                         tracing::info!("Embedded Axum server ready at {url}");
                         reveal_main_and_close_splash(&handle, false);
                     }
                     Err((stage, msg)) => {
                         tracing::error!("Startup failed at stage {stage}: {msg}");
-                        boot_state.record_failure(&stage, msg).await;
+                        boot_state.record_failure(stage, msg).await;
                         reveal_main_and_close_splash(&handle, true);
                     }
                 }

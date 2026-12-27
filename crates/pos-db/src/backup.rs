@@ -159,15 +159,10 @@ pub async fn restore_sql_backup(pool: &PgPool, sql: &str) -> Result<(), AppError
         ));
     }
 
-    let mut conn = pool
-        .acquire()
-        .await
-        .map_err(|err| AppError::Database(err.to_string()))?;
     sqlx::raw_sql(sql)
-        .execute(&mut *conn)
+        .execute(pool)
         .await
         .map_err(|err| AppError::Database(format!("فشل تنفيذ الاستعادة: {err}")))?;
-    drop(conn);
 
     let report = verify_database(pool).await?;
     if !report.ok {
