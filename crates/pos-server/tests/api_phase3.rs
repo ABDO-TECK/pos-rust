@@ -415,12 +415,7 @@ async fn phase3_auth_csrf_rotation_rbac_and_admin_endpoints() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(
-        audit_body["pagination"]["total"]
-            .as_i64()
-            .unwrap_or(0)
-            >= 4
-    );
+    assert!(audit_body["pagination"]["total"].as_i64().unwrap_or(0) >= 4);
 
     // Admin deactivates cashier -> cashier session immediately revoked
     let (status, _, _) = send_json(

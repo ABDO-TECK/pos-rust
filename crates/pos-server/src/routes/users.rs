@@ -445,14 +445,13 @@ pub async fn destroy(
         .await
         .map_err(|err| ApiError::from(pos_core::AppError::Database(err.to_string())))?;
 
-    let updated = sqlx::query(
-        "UPDATE users SET is_active = FALSE WHERE id = $1 AND branch_id = $2",
-    )
-    .bind(id)
-    .bind(auth.user.branch_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|err| ApiError::from(pos_core::AppError::Database(err.to_string())))?;
+    let updated =
+        sqlx::query("UPDATE users SET is_active = FALSE WHERE id = $1 AND branch_id = $2")
+            .bind(id)
+            .bind(auth.user.branch_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| ApiError::from(pos_core::AppError::Database(err.to_string())))?;
 
     if updated.rows_affected() == 0 {
         return Err(ApiError::not_found("المستخدم غير موجود"));

@@ -10,9 +10,7 @@ pub fn redact_sensitive_json(value: Value) -> Value {
             let mut clean = Map::with_capacity(map.len());
             for (k, v) in map {
                 let lower = k.to_ascii_lowercase();
-                if lower.contains("password")
-                    || lower.contains("token")
-                    || lower.contains("secret")
+                if lower.contains("password") || lower.contains("token") || lower.contains("secret")
                 {
                     continue;
                 }
