@@ -680,17 +680,20 @@ pub async fn price_history(
         return Err(ApiError::not_found("المنتج غير موجود"));
     }
 
-    let rows: Vec<(
-        i64,
-        i64,
-        Decimal,
-        Decimal,
-        Decimal,
-        Decimal,
-        Option<i64>,
-        Option<String>,
-        DateTime<Utc>,
-    )> = sqlx::query_as(
+    #[derive(sqlx::FromRow)]
+    struct PriceHistoryRow {
+        id: i64,
+        product_id: i64,
+        old_price: Decimal,
+        new_price: Decimal,
+        old_cost: Decimal,
+        new_cost: Decimal,
+        changed_by: Option<i64>,
+        changed_by_name: Option<String>,
+        created_at: DateTime<Utc>,
+    }
+
+    let rows: Vec<PriceHistoryRow> = sqlx::query_as(
         "SELECT ph.id, ph.product_id, ph.old_price, ph.new_price, ph.old_cost, ph.new_cost,
                 ph.changed_by, u.name AS changed_by_name, ph.created_at
          FROM price_history ph
@@ -705,19 +708,17 @@ pub async fn price_history(
 
     let history = rows
         .into_iter()
-        .map(
-            |(id, pid, op, np, oc, nc, cb, cbn, created_at)| PriceHistoryRecord {
-                id,
-                product_id: pid,
-                old_price: op.to_f64().unwrap_or(0.0),
-                new_price: np.to_f64().unwrap_or(0.0),
-                old_cost: oc.to_f64().unwrap_or(0.0),
-                new_cost: nc.to_f64().unwrap_or(0.0),
-                changed_by: cb,
-                changed_by_name: cbn,
-                created_at,
-            },
-        )
+        .map(|row| PriceHistoryRecord {
+            id: row.id,
+            product_id: row.product_id,
+            old_price: row.old_price.to_f64().unwrap_or(0.0),
+            new_price: row.new_price.to_f64().unwrap_or(0.0),
+            old_cost: row.old_cost.to_f64().unwrap_or(0.0),
+            new_cost: row.new_cost.to_f64().unwrap_or(0.0),
+            changed_by: row.changed_by,
+            changed_by_name: row.changed_by_name,
+            created_at: row.created_at,
+        })
         .collect();
 
     Ok(Json(ApiResponse::success("success", history)))
