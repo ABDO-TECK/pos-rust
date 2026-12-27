@@ -72,8 +72,8 @@ pub struct FactoryResetPayload {
 pub struct DesktopState {
     pub paths: RuntimePaths,
     pub runtime_info: Arc<Mutex<RuntimeInfo>>,
-    pub startup_status: Arc<Mutex<StartupStatus>>,
-    pub recovery_state: Arc<Mutex<Option<RecoveryState>>>,
+    pub startup_status: Arc<std::sync::Mutex<StartupStatus>>,
+    pub recovery_state: Arc<std::sync::Mutex<Option<RecoveryState>>>,
     pub postgres: Arc<Mutex<Option<ManagedPostgres>>>,
     pub pool: Arc<Mutex<Option<PgPool>>>,
     pub server_state: Arc<Mutex<Option<AppState>>>,
@@ -93,11 +93,11 @@ impl DesktopState {
                 channel: detect_channel(APP_VERSION).as_str().to_string(),
                 runtime_mode: mode.as_str().to_string(),
             })),
-            startup_status: Arc::new(Mutex::new(StartupStatus {
+            startup_status: Arc::new(std::sync::Mutex::new(StartupStatus {
                 stage: "init".to_string(),
                 message: "جاري التهيئة...".to_string(),
             })),
-            recovery_state: Arc::new(Mutex::new(None)),
+            recovery_state: Arc::new(std::sync::Mutex::new(None)),
             postgres: Arc::new(Mutex::new(None)),
             pool: Arc::new(Mutex::new(None)),
             server_state: Arc::new(Mutex::new(None)),
@@ -107,54 +107,55 @@ impl DesktopState {
         }
     }
 
-    async fn set_status(&self, stage: &'static str, message: &'static str) {
-        let mut guard = self.startup_status.lock().await;
-        guard.stage = stage.to_string();
-        guard.message = message.to_string();
+    fn set_status(&self, stage: &'static str, message: &'static str) {
+        if let Ok(mut guard) = self.startup_status.lock() {
+            guard.stage = stage.to_string();
+            guard.message = message.to_string();
+        }
     }
 
-    async fn record_failure(&self, stage: String, message: String) {
+    fn record_failure(&self, stage: String, message: String) {
         let mode = PostgresMode::from_env();
-        let mut guard = self.recovery_state.lock().await;
-        *guard = Some(RecoveryState {
-            stage,
-            message,
-            timestamp: Utc::now().to_rfc3339(),
-            postgres_mode: mode.as_str().to_string(),
-            version: APP_VERSION.to_string(),
-        });
+        if let Ok(mut guard) = self.recovery_state.lock() {
+            *guard = Some(RecoveryState {
+                stage,
+                message,
+                timestamp: Utc::now().to_rfc3339(),
+                postgres_mode: mode.as_str().to_string(),
+                version: APP_VERSION.to_string(),
+            });
+        }
     }
 }
 
+async fn run_bootstrap(desktop: DesktopState) -> Result<String, (String, String)> {
+    let handle = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || handle.block_on(bootstrap_runtime(desktop)))
+        .await
+        .map_err(|err| ("runtime".to_string(), err.to_string()))?
+}
+
 async fn bootstrap_runtime(desktop: DesktopState) -> Result<String, (String, String)> {
-    desktop
-        .set_status("directories", "جاري تجهيز مجلدات البيانات...")
-        .await;
+    desktop.set_status("directories", "جاري تجهيز مجلدات البيانات...");
     desktop
         .paths
         .ensure_dirs()
         .map_err(|err| ("directories".to_string(), err.to_string()))?;
 
-    desktop
-        .set_status("postgres", "جاري تشغيل قاعدة البيانات PostgreSQL...")
-        .await;
+    desktop.set_status("postgres", "جاري تشغيل قاعدة البيانات PostgreSQL...");
     let managed =
         ManagedPostgres::start(&desktop.paths).map_err(|err| ("postgres".to_string(), err))?;
     let db_url = managed.database_url().to_string();
     let mode_str = managed.mode().as_str().to_string();
     *desktop.postgres.lock().await = Some(managed);
 
-    desktop
-        .set_status("connect", "جاري الاتصال بقاعدة البيانات...")
-        .await;
+    desktop.set_status("connect", "جاري الاتصال بقاعدة البيانات...");
     let cfg = DbConfig::new(db_url.clone());
     let pool = connect_pool(&cfg)
         .await
         .map_err(|err| ("connect".to_string(), err.to_string()))?;
 
-    desktop
-        .set_status("migrate", "جاري تطبيق الترحيلات والتحقق من المخطط...")
-        .await;
+    desktop.set_status("migrate", "جاري تطبيق الترحيلات والتحقق من المخطط...");
     run_migrations(&pool)
         .await
         .map_err(|err| ("migrate".to_string(), err.to_string()))?;
@@ -169,17 +170,13 @@ async fn bootstrap_runtime(desktop: DesktopState) -> Result<String, (String, Str
     }
     let _ = ensure_maintenance_jobs(&pool).await;
 
-    desktop
-        .set_status("certs", "جاري تهيئة شهادات الطباعة والتشفير...")
-        .await;
+    desktop.set_status("certs", "جاري تهيئة شهادات الطباعة والتشفير...");
     let qz_signer = QzSigner::load_or_generate(&desktop.paths.config_dir)
         .ok()
         .map(Arc::new);
     *desktop.qz_signer.lock().await = qz_signer.clone();
 
-    desktop
-        .set_status("server", "جاري تشغيل خادم API المحلي...")
-        .await;
+    desktop.set_status("server", "جاري تشغيل خادم API المحلي...");
     let server_cfg = ServerConfig::from_env();
     let app_state = AppState::with_runtime(
         pool.clone(),
@@ -213,8 +210,10 @@ async fn bootstrap_runtime(desktop: DesktopState) -> Result<String, (String, Str
         channel: detect_channel(APP_VERSION).as_str().to_string(),
         runtime_mode: mode_str,
     };
-    *desktop.recovery_state.lock().await = None;
-    desktop.set_status("ready", "تم التشغيل بنجاح").await;
+    if let Ok(mut guard) = desktop.recovery_state.lock() {
+        *guard = None;
+    }
+    desktop.set_status("ready", "تم التشغيل بنجاح");
 
     Ok(api_base_url)
 }
@@ -246,15 +245,21 @@ async fn get_runtime_info(state: State<'_, DesktopState>) -> Result<RuntimeInfo,
 }
 
 #[tauri::command]
-async fn get_startup_status(state: State<'_, DesktopState>) -> Result<StartupStatus, String> {
-    Ok(state.startup_status.lock().await.clone())
+fn get_startup_status(state: State<'_, DesktopState>) -> Result<StartupStatus, String> {
+    state
+        .startup_status
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
-async fn get_recovery_state(
-    state: State<'_, DesktopState>,
-) -> Result<Option<RecoveryState>, String> {
-    Ok(state.recovery_state.lock().await.clone())
+fn get_recovery_state(state: State<'_, DesktopState>) -> Result<Option<RecoveryState>, String> {
+    state
+        .recovery_state
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
@@ -262,7 +267,11 @@ async fn get_recovery_diagnostics(
     state: State<'_, DesktopState>,
 ) -> Result<serde_json::Value, String> {
     let runtime_info = state.runtime_info.lock().await.clone();
-    let recovery = state.recovery_state.lock().await.clone();
+    let recovery = state
+        .recovery_state
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or(None);
     let backups = list_backups(&state.paths.backups_dir);
     Ok(json!({
         "version": APP_VERSION,
@@ -277,7 +286,7 @@ async fn get_recovery_diagnostics(
 #[tauri::command]
 async fn retry_startup(app: AppHandle, state: State<'_, DesktopState>) -> Result<bool, String> {
     let desktop = state.inner().clone();
-    match bootstrap_runtime(desktop.clone()).await {
+    match run_bootstrap(desktop.clone()).await {
         Ok(_) => {
             if let Some(main_win) = app.get_webview_window("main") {
                 let _ = main_win.eval("window.location.href = 'index.html';");
@@ -285,7 +294,7 @@ async fn retry_startup(app: AppHandle, state: State<'_, DesktopState>) -> Result
             Ok(true)
         }
         Err((stage, msg)) => {
-            desktop.record_failure(stage, msg.clone()).await;
+            desktop.record_failure(stage, msg.clone());
             Err(msg)
         }
     }
@@ -526,14 +535,14 @@ pub fn run() {
             let handle = app.handle().clone();
             let boot_state = desktop_state.clone();
             tauri::async_runtime::spawn(async move {
-                match bootstrap_runtime(boot_state.clone()).await {
+                match run_bootstrap(boot_state.clone()).await {
                     Ok(url) => {
                         tracing::info!("Embedded Axum server ready at {url}");
                         reveal_main_and_close_splash(&handle, false);
                     }
                     Err((stage, msg)) => {
                         tracing::error!("Startup failed at stage {stage}: {msg}");
-                        boot_state.record_failure(stage, msg).await;
+                        boot_state.record_failure(stage, msg);
                         reveal_main_and_close_splash(&handle, true);
                     }
                 }
