@@ -50,7 +50,6 @@ pub struct ExpenseCategoryRecord {
     pub id: i64,
     pub name: String,
     pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -164,7 +163,7 @@ pub async fn list_categories(
     auth.require_permission(&state, PERM_EXPENSES_VIEW).await?;
     let pool = require_pool(&state)?;
     let rows: Vec<ExpenseCategoryRecord> = sqlx::query_as(
-        "SELECT id, name, created_at, updated_at
+        "SELECT id, name, created_at
          FROM expense_categories
          ORDER BY name ASC, id ASC",
     )
@@ -205,7 +204,7 @@ pub async fn create_category(
     let result: Result<ExpenseCategoryRecord, sqlx::Error> = sqlx::query_as(
         "INSERT INTO expense_categories (name)
          VALUES ($1)
-         RETURNING id, name, created_at, updated_at",
+         RETURNING id, name, created_at",
     )
     .bind(&name)
     .fetch_one(&mut *tx)
@@ -272,7 +271,7 @@ pub async fn update_category(
         "UPDATE expense_categories
          SET name = $1
          WHERE id = $2
-         RETURNING id, name, created_at, updated_at",
+         RETURNING id, name, created_at",
     )
     .bind(&name)
     .bind(id)
