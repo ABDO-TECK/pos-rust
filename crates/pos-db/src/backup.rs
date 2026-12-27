@@ -75,7 +75,10 @@ pub async fn export_sql_backup(pool: &PgPool) -> Result<String, AppError> {
 
     // Truncate in reverse order with CASCADE to guarantee clean identity resets.
     let truncate_list = BACKUP_TABLES.join(", ");
-    let _ = writeln!(dump, "TRUNCATE TABLE {truncate_list} RESTART IDENTITY CASCADE;");
+    let _ = writeln!(
+        dump,
+        "TRUNCATE TABLE {truncate_list} RESTART IDENTITY CASCADE;"
+    );
     let _ = writeln!(dump);
 
     for table in BACKUP_TABLES {
@@ -146,7 +149,9 @@ pub async fn export_sql_backup(pool: &PgPool) -> Result<String, AppError> {
 /// Restores a PostgreSQL SQL backup string and verifies schema integrity afterward.
 pub async fn restore_sql_backup(pool: &PgPool, sql: &str) -> Result<(), AppError> {
     if sql.trim().is_empty() {
-        return Err(AppError::Validation("ملف النسخة الاحتياطية فارغ".to_string()));
+        return Err(AppError::Validation(
+            "ملف النسخة الاحتياطية فارغ".to_string(),
+        ));
     }
     if sql.len() > MAX_RESTORE_SQL_BYTES {
         return Err(AppError::Validation(

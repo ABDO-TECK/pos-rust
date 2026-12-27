@@ -193,9 +193,7 @@ pub async fn check_github_release(channel: &str, current_version: &str) -> Updat
             (ver, r)
         })
         .filter(|(ver, _)| version_matches_channel(ver, channel))
-        .max_by(|(va, _), (vb, _)| {
-            compare_versions(va, vb).unwrap_or(Ordering::Equal)
-        });
+        .max_by(|(va, _), (vb, _)| compare_versions(va, vb).unwrap_or(Ordering::Equal));
 
     match best {
         Some((latest, rel)) => {

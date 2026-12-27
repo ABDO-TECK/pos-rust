@@ -171,7 +171,8 @@ impl ManagedPostgres {
             }
         }
 
-        if !PgBinaries::is_available(&binaries.initdb) || !PgBinaries::is_available(&binaries.pg_ctl)
+        if !PgBinaries::is_available(&binaries.initdb)
+            || !PgBinaries::is_available(&binaries.pg_ctl)
         {
             return Err(
                 "لم يتم العثور على ملفات PostgreSQL المدمجة (initdb/pg_ctl). \
@@ -254,7 +255,10 @@ impl ManagedPostgres {
                     "-d",
                     "postgres",
                     "-tAc",
-                    &format!("SELECT 1 FROM pg_database WHERE datname = '{}'", creds.database),
+                    &format!(
+                        "SELECT 1 FROM pg_database WHERE datname = '{}'",
+                        creds.database
+                    ),
                 ])
                 .output();
             if let Ok(out) = check {

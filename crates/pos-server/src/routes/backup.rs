@@ -57,9 +57,10 @@ pub async fn download_backup(
         .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
 
     let mut response = (StatusCode::OK, bytes).into_response();
-    response
-        .headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static("application/sql; charset=utf-8"));
+    response.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/sql; charset=utf-8"),
+    );
     if let Ok(disp) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
         response.headers_mut().insert(CONTENT_DISPOSITION, disp);
     }
@@ -82,9 +83,10 @@ pub async fn qz_cert(
     };
 
     let mut response = (StatusCode::OK, pem).into_response();
-    response
-        .headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
+    response.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
     Ok(response)
 }
 

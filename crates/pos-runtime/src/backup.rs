@@ -2,7 +2,9 @@ use std::path::Path;
 use std::process::Command;
 
 use chrono::Utc;
-use pos_db::{export_sql_backup, factory_reset_database, restore_sql_backup, InitialAdminResult, PgPool};
+use pos_db::{
+    export_sql_backup, factory_reset_database, restore_sql_backup, InitialAdminResult, PgPool,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::postgres::PgBinaries;
@@ -140,13 +142,7 @@ pub async fn restore_backup_file(
             let owned_path = source_path.to_path_buf();
             let res = tokio::task::spawn_blocking(move || {
                 Command::new(&psql)
-                    .args([
-                        "--set",
-                        "ON_ERROR_STOP=1",
-                        "--dbname",
-                        &owned_url,
-                        "--file",
-                    ])
+                    .args(["--set", "ON_ERROR_STOP=1", "--dbname", &owned_url, "--file"])
                     .arg(&owned_path)
                     .output()
             })

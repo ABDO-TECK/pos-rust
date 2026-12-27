@@ -73,8 +73,7 @@ impl LanTlsMaterial {
             .distinguished_name
             .push(DnType::OrganizationName, "POS Desktop");
 
-        let key_pair =
-            KeyPair::generate().map_err(|err| format!("فشل توليد مفتاح TLS: {err}"))?;
+        let key_pair = KeyPair::generate().map_err(|err| format!("فشل توليد مفتاح TLS: {err}"))?;
         let cert = params
             .self_signed(&key_pair)
             .map_err(|err| format!("فشل توقيع شهادة TLS: {err}"))?;
@@ -84,8 +83,7 @@ impl LanTlsMaterial {
 
         std::fs::write(&cert_path, &cert_pem)
             .map_err(|err| format!("تعذر حفظ شهادة TLS: {err}"))?;
-        std::fs::write(&key_path, &key_pem)
-            .map_err(|err| format!("تعذر حفظ مفتاح TLS: {err}"))?;
+        std::fs::write(&key_path, &key_pem).map_err(|err| format!("تعذر حفظ مفتاح TLS: {err}"))?;
 
         Ok(Self {
             cert_path,

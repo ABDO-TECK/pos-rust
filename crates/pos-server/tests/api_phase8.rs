@@ -53,7 +53,8 @@ async fn send_json(
     xsrf_token: Option<&str>,
     body: Option<Value>,
 ) -> (StatusCode, HeaderMap, Value) {
-    let (status, headers, bytes) = send_raw(app, method, uri, cookie_header, xsrf_token, body).await;
+    let (status, headers, bytes) =
+        send_raw(app, method, uri, cookie_header, xsrf_token, body).await;
     let json = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
     (status, headers, json)
 }
@@ -93,7 +94,8 @@ async fn phase8_backup_qz_updates_telemetry_and_recovery() {
     run_migrations(&pool).await.expect("migrate");
     seed_defaults(&pool).await.expect("seed");
 
-    let temp_root = std::env::temp_dir().join(format!("pos_phase8_test_{}", generate_random_hex(6)));
+    let temp_root =
+        std::env::temp_dir().join(format!("pos_phase8_test_{}", generate_random_hex(6)));
     let runtime_paths = RuntimePaths::from_roots(temp_root.join("cfg"), temp_root.join("data"));
     runtime_paths.ensure_dirs().expect("ensure dirs");
 
@@ -115,7 +117,8 @@ async fn phase8_backup_qz_updates_telemetry_and_recovery() {
     .await
     .expect("insert admin");
 
-    let signer = Arc::new(QzSigner::load_or_generate(&runtime_paths.config_dir).expect("qz signer"));
+    let signer =
+        Arc::new(QzSigner::load_or_generate(&runtime_paths.config_dir).expect("qz signer"));
     let server_cfg = ServerConfig {
         rate_limit_enabled: false,
         ..ServerConfig::default()
@@ -155,8 +158,15 @@ async fn phase8_backup_qz_updates_telemetry_and_recovery() {
     let cookie = merge_cookies(&cookie, &login_headers);
 
     // 2. Backup download (pure-SQL fallback writes snapshot to temp backups_dir)
-    let (status, backup_headers, backup_bytes) =
-        send_raw(&app, Method::GET, "/api/v1/backup", Some(&cookie), None, None).await;
+    let (status, backup_headers, backup_bytes) = send_raw(
+        &app,
+        Method::GET,
+        "/api/v1/backup",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let sql_text = String::from_utf8_lossy(&backup_bytes);
     assert!(sql_text.contains("BEGIN;") && sql_text.contains("COMMIT;"));
@@ -166,8 +176,15 @@ async fn phase8_backup_qz_updates_telemetry_and_recovery() {
         .is_some_and(|ct| ct.contains("application/sql")));
 
     // 3. QZ Cert & strict SHA-256 digest signing
-    let (status, _, cert_bytes) =
-        send_raw(&app, Method::GET, "/api/v1/qz/cert", Some(&cookie), None, None).await;
+    let (status, _, cert_bytes) = send_raw(
+        &app,
+        Method::GET,
+        "/api/v1/qz/cert",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert!(String::from_utf8_lossy(&cert_bytes).contains("BEGIN CERTIFICATE"));
 
@@ -199,12 +216,26 @@ async fn phase8_backup_qz_updates_telemetry_and_recovery() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
     // 4. Updates, Channel, History & Snapshots
-    let (status, _, st_body) =
-        send_json(&app, Method::GET, "/api/v1/updates/status", Some(&cookie), None, None).await;
+    let (status, _, st_body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/updates/status",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{st_body}");
 
-    let (status, _, chk_body) =
-        send_json(&app, Method::GET, "/api/v1/updates/check", Some(&cookie), None, None).await;
+    let (status, _, chk_body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/updates/check",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{chk_body}");
     assert_eq!(chk_body["data"]["updates_disabled"], true);
 
@@ -219,17 +250,38 @@ async fn phase8_backup_qz_updates_telemetry_and_recovery() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let (status, _, ch_body) =
-        send_json(&app, Method::GET, "/api/v1/updates/channel", Some(&cookie), None, None).await;
+    let (status, _, ch_body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/updates/channel",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(ch_body["data"]["channel"], "beta");
 
-    let (status, _, hist_body) =
-        send_json(&app, Method::GET, "/api/v1/updates/history", Some(&cookie), None, None).await;
+    let (status, _, hist_body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/updates/history",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{hist_body}");
 
-    let (status, _, snap_body) =
-        send_json(&app, Method::GET, "/api/v1/updates/snapshots", Some(&cookie), None, None).await;
+    let (status, _, snap_body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/updates/snapshots",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{snap_body}");
     assert!(!snap_body["data"].as_array().expect("snapshots").is_empty());
 
@@ -319,9 +371,11 @@ async fn phase8_backup_qz_updates_telemetry_and_recovery() {
     let _ = sqlx::query("DELETE FROM settings WHERE key = 'update_channel'")
         .execute(&pool)
         .await;
-    let _ = sqlx::query("DELETE FROM audit_logs WHERE action IN ('download_backup', 'update_channel_changed')")
-        .execute(&pool)
-        .await;
+    let _ = sqlx::query(
+        "DELETE FROM audit_logs WHERE action IN ('download_backup', 'update_channel_changed')",
+    )
+    .execute(&pool)
+    .await;
     let _ = sqlx::query("DELETE FROM users WHERE email = $1")
         .bind(email)
         .execute(&pool)

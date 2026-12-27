@@ -71,10 +71,10 @@ impl QzSigner {
         ];
         params.not_before = rcgen::date_time_ymd(2025, 1, 1);
         params.not_after = rcgen::date_time_ymd(2046, 1, 1);
-        params.distinguished_name.push(DnType::CommonName, "localhost");
         params
             .distinguished_name
-            .push(DnType::CountryName, "US");
+            .push(DnType::CommonName, "localhost");
+        params.distinguished_name.push(DnType::CountryName, "US");
         params
             .distinguished_name
             .push(DnType::StateOrProvinceName, "NY");
@@ -93,8 +93,7 @@ impl QzSigner {
             .map_err(|err| format!("فشل إصدار شهادة QZ الموقعة ذاتياً: {err}"))?;
         let cert_pem = cert.pem();
 
-        std::fs::write(&cert_path, &cert_pem)
-            .map_err(|err| format!("تعذر حفظ شهادة QZ: {err}"))?;
+        std::fs::write(&cert_path, &cert_pem).map_err(|err| format!("تعذر حفظ شهادة QZ: {err}"))?;
         std::fs::write(&key_path, key_pem.as_bytes())
             .map_err(|err| format!("تعذر حفظ مفتاح QZ الخاص: {err}"))?;
 
@@ -110,8 +109,9 @@ impl QzSigner {
 
     /// Signs a strict 64-char hex digest using RSASSA-PKCS1-v1_5 + SHA-512 and returns Base64.
     pub fn sign_digest(&self, to_sign: &str) -> Result<String, String> {
-        let digest = normalize_qz_digest(to_sign)
-            .ok_or_else(|| "قيمة التوقيع غير صالحة (يجب أن تكون بصمة SHA-256 سداسية)".to_string())?;
+        let digest = normalize_qz_digest(to_sign).ok_or_else(|| {
+            "قيمة التوقيع غير صالحة (يجب أن تكون بصمة SHA-256 سداسية)".to_string()
+        })?;
         let signing_key = SigningKey::<Sha512>::new(self.private_key.clone());
         let mut rng = rand::rngs::OsRng;
         let signature = signing_key.sign_with_rng(&mut rng, digest.as_bytes());

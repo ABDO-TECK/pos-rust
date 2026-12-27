@@ -298,7 +298,11 @@ pub async fn store_telemetry(
     )))
 }
 
-async fn insert_telemetry(state: &AppState, event_type: &str, body: &Value) -> Result<(), ApiError> {
+async fn insert_telemetry(
+    state: &AppState,
+    event_type: &str,
+    body: &Value,
+) -> Result<(), ApiError> {
     let pool = require_pool(state)?;
     let device_id: String = body
         .get("device_id")
