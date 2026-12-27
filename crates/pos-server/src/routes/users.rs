@@ -29,7 +29,6 @@ pub struct UserRecord {
 
 #[derive(Debug, FromRow)]
 struct UserWithPasswordRow {
-    id: i64,
     name: String,
     email: String,
     password: String,
@@ -234,7 +233,7 @@ pub async fn update(
 
     let pool = require_pool(&state)?;
     let target: Option<UserWithPasswordRow> = sqlx::query_as(
-        "SELECT id, name, email, password, role, is_active
+        "SELECT name, email, password, role, is_active
          FROM users
          WHERE id = $1 AND branch_id = $2
          LIMIT 1",
