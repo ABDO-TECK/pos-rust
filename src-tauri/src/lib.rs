@@ -407,10 +407,10 @@ async fn get_initial_admin(
     let guard = state.initial_admin.lock().await;
     Ok(guard.as_ref().and_then(|a| {
         Some(InitialAdminNotice {
-            email: a.email.clone(),
-            name: "مدير النظام".to_string(),
-            password: a.temporary_password.clone()?,
-            force_password_change: true,
+            email: a.email.clone()?,
+            name: a.name.clone().unwrap_or_else(|| "مدير النظام".to_string()),
+            password: a.password.clone()?,
+            force_password_change: a.force_password_change.unwrap_or(true),
         })
     }))
 }

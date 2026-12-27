@@ -358,7 +358,10 @@ async fn main() -> ExitCode {
             }
             if let Ok(admin) = ensure_initial_admin(&pool).await {
                 if admin.created {
-                    tracing::info!(email = %admin.email, "Initial admin provisioned");
+                    tracing::info!(
+                        email = admin.email.as_deref().unwrap_or("admin@pos.local"),
+                        "Initial admin provisioned"
+                    );
                 }
             }
             let _ = ensure_maintenance_jobs(&pool).await;
