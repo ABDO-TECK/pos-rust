@@ -3,7 +3,8 @@ use std::process::Command;
 
 use chrono::Utc;
 use pos_db::{
-    export_sql_backup, factory_reset_database, restore_sql_backup, InitialAdminResult, PgPool,
+    export_sql_backup, factory_reset_database, generate_random_hex, restore_sql_backup,
+    InitialAdminResult, PgPool,
 };
 use serde::{Deserialize, Serialize};
 
@@ -51,8 +52,13 @@ pub async fn create_backup_bytes(
 ) -> Result<(String, Vec<u8>), String> {
     ensure_backups_dir(backups_dir)?;
 
-    let filename = format!("pos_backup_{}.sql", Utc::now().format("%Y-%m-%d_%H%M%S"));
-    let target_path = backups_dir.join(&filename);
+    let stamp = Utc::now().format("%Y-%m-%d_%H%M%S_%3f");
+    let mut filename = format!("pos_backup_{stamp}.sql");
+    let mut target_path = backups_dir.join(&filename);
+    if target_path.exists() {
+        filename = format!("pos_backup_{stamp}_{}.sql", generate_random_hex(3));
+        target_path = backups_dir.join(&filename);
+    }
     let binaries = PgBinaries::discover();
 
     let bytes = if let Some(url) = database_url.filter(|u| !u.trim().is_empty()) {
@@ -145,11 +151,11 @@ pub async fn restore_backup_file(
     if !source_path.exists() {
         return Err("ملف النسخة الاحتياطية غير موجود".to_string());
     }
-    let (safety_name, _) =
-        create_backup_bytes(&pool, database_url.as_deref(), &backups_dir).await?;
-
     let sql_content = std::fs::read_to_string(&source_path)
         .map_err(|err| format!("تعذر قراءة ملف النسخة الاحتياطية: {err}"))?;
+
+    let (safety_name, _) =
+        create_backup_bytes(&pool, database_url.as_deref(), &backups_dir).await?;
 
     let binaries = PgBinaries::discover();
     let used_psql = if let Some(url) = database_url.as_deref().filter(|u| !u.trim().is_empty()) {
