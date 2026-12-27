@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 edition = "2021"
 license = "MIT"
 authors = ["ABDO-TECK"]
@@ -34,6 +34,9 @@ argon2 = "0.5"
 rand = "0.8"
 hex = "0.4"
 sha2 = "0.10"
+hmac = "0.12"
+subtle = "2"
+cookie = "0.18"
 pos-core = { path = "crates/pos-core" }
 pos-db = { path = "crates/pos-db" }
 pos-server = { path = "crates/pos-server" }

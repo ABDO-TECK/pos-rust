@@ -1,4 +1,6 @@
 pub mod admin;
+pub mod audit;
+pub mod auth;
 pub mod migrate;
 pub mod roles;
 pub mod seed;
@@ -13,6 +15,13 @@ pub use sqlx::PgPool;
 
 pub use admin::{
     ensure_initial_admin, reset_password_by_email, InitialAdminResult, PasswordResetResult,
+};
+pub use audit::{log_audit_in_tx, redact_sensitive_json};
+pub use auth::{
+    authenticate_access_token, create_access_token, create_refresh_token, delete_access_token,
+    find_user_by_id, find_user_for_login, generate_random_hex, hash_token_sha256,
+    revoke_all_user_sessions_in_tx, revoke_refresh_token, role_has_permission,
+    rotate_refresh_token, AuthenticatedUser, RefreshRotation,
 };
 pub use migrate::run_migrations;
 pub use roles::{ensure_least_privilege_app_role, validate_role_identifier};

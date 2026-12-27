@@ -1,13 +1,15 @@
+pub mod error;
+pub mod middleware;
+pub mod routes;
+pub mod state;
+
 use std::net::SocketAddr;
 
-use axum::extract::{Request, State};
-use axum::http::header::{HeaderName, HeaderValue};
-use axum::middleware::{self, Next};
-use axum::response::Response;
-use axum::routing::get;
+use axum::extract::State;
+use axum::middleware as axum_middleware;
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use pos_core::{detect_channel, ApiResponse, APP_VERSION};
-use pos_db::PgPool;
 use serde::Serialize;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -15,20 +17,8 @@ use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
-const API_VERSION_HEADER: HeaderName = HeaderName::from_static("x-api-version");
-const API_VERSION_VALUE: HeaderValue = HeaderValue::from_static("v1");
-
-/// Shared server state injected into Axum route handlers.
-#[derive(Clone, Default)]
-pub struct AppState {
-    pub db: Option<PgPool>,
-}
-
-impl AppState {
-    pub fn new(db: Option<PgPool>) -> Self {
-        Self { db }
-    }
-}
+pub use error::ApiError;
+pub use state::{AppState, PermissionCache, ServerConfig};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HealthData {
@@ -47,14 +37,6 @@ pub struct SystemInfoData {
     pub phase: u8,
     pub version: &'static str,
     pub channel: &'static str,
-}
-
-async fn api_version_middleware(request: Request, next: Next) -> Response {
-    let mut response = next.run(request).await;
-    response
-        .headers_mut()
-        .insert(API_VERSION_HEADER, API_VERSION_VALUE);
-    response
 }
 
 async fn health_handler(State(state): State<AppState>) -> Json<ApiResponse<HealthData>> {
@@ -79,7 +61,7 @@ async fn system_info_handler() -> Json<ApiResponse<SystemInfoData>> {
     let data = SystemInfoData {
         engine: "rust-axum",
         database: "postgresql",
-        phase: 2,
+        phase: 3,
         version: APP_VERSION,
         channel: detect_channel(APP_VERSION).as_str(),
     };
@@ -87,13 +69,57 @@ async fn system_info_handler() -> Json<ApiResponse<SystemInfoData>> {
     Json(ApiResponse::success("system info", data))
 }
 
-/// Builds the Axum router with health, metadata, CORS, gzip, and API version headers.
+/// Builds the Axum router with security middleware, auth, RBAC, and Phase 3 admin modules.
 pub fn build_router(state: AppState) -> Router {
     Router::new()
+        // Health & metadata
         .route("/api/health", get(health_handler))
         .route("/api/v1/health", get(health_handler))
         .route("/api/v1/system/info", get(system_info_handler))
-        .layer(middleware::from_fn(api_version_middleware))
+        // Auth (v1 + legacy aliases)
+        .route("/api/csrf-cookie", get(routes::auth::csrf_cookie))
+        .route("/api/v1/csrf-cookie", get(routes::auth::csrf_cookie))
+        .route("/api/login", post(routes::auth::login))
+        .route("/api/v1/login", post(routes::auth::login))
+        .route("/api/logout", post(routes::auth::logout))
+        .route("/api/v1/logout", post(routes::auth::logout))
+        .route("/api/user", get(routes::auth::me))
+        .route("/api/v1/user", get(routes::auth::me))
+        .route("/api/refresh", post(routes::auth::refresh))
+        .route("/api/v1/refresh", post(routes::auth::refresh))
+        // Users
+        .route(
+            "/api/v1/users",
+            get(routes::users::index).post(routes::users::store),
+        )
+        .route(
+            "/api/v1/users/{id}",
+            put(routes::users::update).delete(routes::users::destroy),
+        )
+        .route(
+            "/api/users/{id}",
+            put(routes::users::update).delete(routes::users::destroy),
+        )
+        // Branches
+        .route(
+            "/api/v1/branches",
+            get(routes::branches::index).post(routes::branches::store),
+        )
+        .route("/api/v1/branches/{id}", put(routes::branches::update))
+        // Settings
+        .route(
+            "/api/v1/settings",
+            get(routes::settings::index).post(routes::settings::update),
+        )
+        // Audit Logs
+        .route("/api/v1/admin/audit-logs", get(routes::audit_logs::index))
+        .layer(axum_middleware::from_fn_with_state(
+            state.clone(),
+            middleware::csrf::csrf_middleware,
+        ))
+        .layer(axum_middleware::from_fn(
+            middleware::headers::headers_middleware,
+        ))
         .layer(CompressionLayer::new())
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
@@ -183,6 +209,6 @@ mod tests {
         let payload: serde_json::Value = serde_json::from_slice(&bytes).expect("valid json");
 
         assert_eq!(payload["data"]["engine"], "rust-axum");
-        assert_eq!(payload["data"]["phase"], 2);
+        assert_eq!(payload["data"]["phase"], 3);
     }
 }
