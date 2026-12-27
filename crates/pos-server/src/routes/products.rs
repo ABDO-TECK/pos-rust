@@ -752,9 +752,11 @@ pub async fn store(
         ));
     }
 
-    let unit_type =
-        normalize_unit_type(payload.unit_type.as_deref(), payload.sell_by_weight.as_ref())
-            .map_err(|e| ApiError::validation("نوع الوحدة غير صالح", json!({ "unit_type": [e] })))?;
+    let unit_type = normalize_unit_type(
+        payload.unit_type.as_deref(),
+        payload.sell_by_weight.as_ref(),
+    )
+    .map_err(|e| ApiError::validation("نوع الوحدة غير صالح", json!({ "unit_type": [e] })))?;
     let is_weight = unit_type == "weight";
     let units_per_box = payload.units_per_box.unwrap_or(1).max(1);
     let low_stock_threshold = payload.low_stock_threshold.unwrap_or(5).max(0);
@@ -846,7 +848,10 @@ pub async fn store(
             let s_qty = parse_decimal(size.quantity.as_ref(), Decimal::ZERO).map_err(|e| {
                 ApiError::validation("كمية المقاس غير صالحة", json!({ "sizes": [e] }))
             })?;
-            let s_low = size.low_stock_threshold.unwrap_or(low_stock_threshold).max(0);
+            let s_low = size
+                .low_stock_threshold
+                .unwrap_or(low_stock_threshold)
+                .max(0);
             let raw_sb = size.barcode.unwrap_or_default().trim().to_string();
             let auto_sb = raw_sb.is_empty();
             let s_barcode = if auto_sb {
@@ -1004,8 +1009,11 @@ pub async fn update(
     }
 
     let unit_type = if payload.unit_type.is_some() || payload.sell_by_weight.is_some() {
-        normalize_unit_type(payload.unit_type.as_deref(), payload.sell_by_weight.as_ref())
-            .map_err(|e| ApiError::validation("نوع الوحدة غير صالح", json!({ "unit_type": [e] })))?
+        normalize_unit_type(
+            payload.unit_type.as_deref(),
+            payload.sell_by_weight.as_ref(),
+        )
+        .map_err(|e| ApiError::validation("نوع الوحدة غير صالح", json!({ "unit_type": [e] })))?
     } else {
         old_unit
     };
@@ -1100,13 +1108,20 @@ pub async fn update(
             let s_qty = parse_decimal(size.quantity.as_ref(), Decimal::ZERO).map_err(|e| {
                 ApiError::validation("كمية المقاس غير صالحة", json!({ "sizes": [e] }))
             })?;
-            let s_low = size.low_stock_threshold.unwrap_or(low_stock_threshold).max(0);
+            let s_low = size
+                .low_stock_threshold
+                .unwrap_or(low_stock_threshold)
+                .max(0);
 
             if let Some(size_id) = size.id {
                 let raw_sb = size.barcode.unwrap_or_default().trim().to_string();
                 if !raw_sb.is_empty() {
-                    assert_barcodes_available(&mut tx, Some(size_id), std::slice::from_ref(&raw_sb))
-                        .await?;
+                    assert_barcodes_available(
+                        &mut tx,
+                        Some(size_id),
+                        std::slice::from_ref(&raw_sb),
+                    )
+                    .await?;
                     sqlx::query(
                         "UPDATE products
                          SET name = $1, size_name = $2, barcode = $3, price = $4,
