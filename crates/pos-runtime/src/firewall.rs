@@ -1,5 +1,6 @@
 use std::path::Path;
 
+#[cfg(target_os = "windows")]
 const FLAG_VERSION: &str = "configured-v5-rust-tls-local-subnet";
 
 #[cfg(target_os = "windows")]

@@ -95,8 +95,6 @@ impl LanTlsMaterial {
 
     /// Builds a `tokio_rustls::TlsAcceptor` from this certificate and private key.
     pub fn build_acceptor(&self) -> Result<TlsAcceptor, String> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-
         let mut cert_reader = BufReader::new(self.cert_pem.as_bytes());
         let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut cert_reader)
             .collect::<Result<Vec<_>, _>>()
@@ -110,7 +108,11 @@ impl LanTlsMaterial {
             .map_err(|err| format!("فشل تحليل مفتاح TLS PEM: {err}"))?
             .ok_or_else(|| "ملف مفتاح TLS لا يحتوي على مفتاح خاص صالح".to_string())?;
 
-        let mut server_config = ServerConfig::builder()
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut server_config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|err| format!("فشل إعداد بروتوكولات TLS: {err}"))?
             .with_no_client_auth()
             .with_single_cert(certs, key)
             .map_err(|err| format!("فشل إعداد rustls ServerConfig: {err}"))?;
