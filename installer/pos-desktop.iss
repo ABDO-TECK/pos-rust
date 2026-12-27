@@ -55,11 +55,11 @@ arabic.InstallingWebView2=جاري تثبيت بيئة تشغيل Microsoft Edge
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Dirs]
-Name: "{commonappdata}\POS System"; Permissions: users-modify
-Name: "{commonappdata}\POS System\pgdata"; Permissions: users-modify
-Name: "{commonappdata}\POS System\backups"; Permissions: users-modify
-Name: "{commonappdata}\POS System\logs"; Permissions: users-modify
-Name: "{commonappdata}\POS System\temp"; Permissions: users-modify
+Name: "{commonappdata}\POS System"; Permissions: users-modify; Flags: uninsneveruninstall
+Name: "{commonappdata}\POS System\pgdata"; Permissions: users-modify; Flags: uninsneveruninstall
+Name: "{commonappdata}\POS System\backups"; Permissions: users-modify; Flags: uninsneveruninstall
+Name: "{commonappdata}\POS System\logs"; Permissions: users-modify; Flags: uninsneveruninstall
+Name: "{commonappdata}\POS System\temp"; Permissions: users-modify; Flags: uninsneveruninstall
 
 [Files]
 Source: "{#StagingDir}\pos-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
