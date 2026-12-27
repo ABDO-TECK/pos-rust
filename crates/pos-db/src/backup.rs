@@ -115,7 +115,8 @@ pub async fn export_sql_backup(pool: &PgPool) -> Result<String, AppError> {
         } else {
             ""
         };
-        let select_sql = format!("SELECT ({quoted_exprs}) AS values_sql FROM \"{table}\"{order_by}");
+        let select_sql =
+            format!("SELECT ({quoted_exprs}) AS values_sql FROM \"{table}\"{order_by}");
         let rows = sqlx::query(&select_sql)
             .fetch_all(pool)
             .await

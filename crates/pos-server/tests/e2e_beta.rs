@@ -130,8 +130,7 @@ async fn beta_full_journey_e2e() {
     seed_defaults(&pool).await.expect("seed");
     cleanup_beta_tables(&pool).await;
 
-    let temp_root =
-        std::env::temp_dir().join(format!("pos_beta_e2e_{}", generate_random_hex(6)));
+    let temp_root = std::env::temp_dir().join(format!("pos_beta_e2e_{}", generate_random_hex(6)));
     let runtime_paths = RuntimePaths::from_roots(temp_root.join("cfg"), temp_root.join("data"));
     runtime_paths.ensure_dirs().expect("ensure dirs");
 
@@ -349,10 +348,10 @@ async fn beta_full_journey_e2e() {
 
     let loyalty_points: i32 =
         sqlx::query_scalar("SELECT loyalty_points FROM customers WHERE id = $1")
-        .bind(customer_id)
-        .fetch_one(&pool)
-        .await
-        .expect("loyalty points");
+            .bind(customer_id)
+            .fetch_one(&pool)
+            .await
+            .expect("loyalty points");
     assert!(loyalty_points > 0, "expected loyalty points accrued");
 
     // 4. Suppliers, Bulk Purchase & Expenses
