@@ -16,6 +16,13 @@ export interface HealthData {
   db_connected: boolean;
 }
 
+interface BackupSnapshotInfo {
+  filename: string;
+  path: string;
+  size_bytes: number;
+  created_at: string;
+}
+
 interface ApiEnvelope<TData> {
   status: 'success' | 'error';
   message: string;
@@ -47,7 +54,7 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
   }
   return {
     api_base_url: '',
-    version: '0.1.0-alpha.7',
+    version: '0.1.0-alpha.8',
     channel: 'alpha',
     runtime_mode: 'web',
   };
@@ -77,51 +84,68 @@ export async function initRuntimeBridge(): Promise<RuntimeInfo> {
   if (isTauriRuntime()) {
     if (!window.posRuntime) {
       window.posRuntime = {
-        getApiBaseUrl: async () => info.api_base_url || null,
+        getApiBaseUrl: async () => {
+          const latest = await invoke<RuntimeInfo>('get_runtime_info');
+          return latest.api_base_url || null;
+        },
         getDeltaCapability: async () => ({ capable: false, protocol: 1 }),
-        enableLanAccess: async () => ({
-          enabled: false,
-          port: 8443,
-          protocol: 'https',
-          error: 'خدمة الوصول عبر الشبكة المحلية قيد التفعيل في المرحلة 8 (Tauri Desktop).',
-        }),
-        disableLanAccess: async () => ({
-          enabled: false,
-          port: 8443,
-          protocol: 'https',
-        }),
+        enableLanAccess: async () => invoke('enable_lan_access'),
+        disableLanAccess: async () => invoke('disable_lan_access'),
         applyStagedDelta: async () => ({
           ok: false,
-          error: 'تحديثات سطح المكتب الأصلية قيد التفعيل في المرحلة 8.',
+          error: 'التحديث التفاضلي متاح عبر مثبت الإصدار في المرحلة القادمة.',
         }),
       };
     }
 
     if (!window.electronAPI) {
       window.electronAPI = {
-        getVersion: async () => info.version,
-        getQZCert: async () => null,
-        signQZMessage: async () => null,
+        getVersion: async () => invoke<string>('get_app_version'),
+        getQZCert: async () => invoke<string | null>('get_qz_cert'),
+        signQZMessage: async (data: string) => invoke<string | null>('sign_qz_message', { toSign: data }),
         backup: {
-          restore: async () => ({
-            success: false,
-            error: 'استعادة النسخة الاحتياطية الأصلية قيد التفعيل في المرحلة 8 (Tauri Desktop).',
-          }),
+          restore: async () => {
+            try {
+              const backups = await invoke<BackupSnapshotInfo[]>('list_local_backups');
+              if (backups.length === 0) {
+                return {
+                  success: false,
+                  error: 'لا توجد نسخ احتياطية محفوظة في مجلد البيانات بعد.',
+                };
+              }
+              const latest = backups[0];
+              await invoke<string>('restore_backup_from_path', { path: latest.path });
+              return { success: true };
+            } catch (err) {
+              return { success: false, error: String(err) };
+            }
+          },
         },
         auth: {
           clearSession: async () => ({ success: true }),
-          recoverPassword: async () => ({
-            success: false,
-            error: 'استعادة كلمة المرور المحلية عبر سطح المكتب قيد التفعيل في المرحلة 8.',
-          }),
+          recoverPassword: async (payload: { email: string; password: string }) => {
+            try {
+              await invoke<boolean>('recover_password', { payload });
+              return { success: true };
+            } catch (err) {
+              return { success: false, error: String(err) };
+            }
+          },
         },
         setup: {
-          getInitialAdmin: async () => null,
-          acknowledgeInitialAdmin: async () => ({ success: true }),
-          factoryReset: async () => ({
-            success: false,
-            error: 'إعادة ضبط المصنع الأصلية قيد التفعيل في المرحلة 8 (Tauri Desktop).',
-          }),
+          getInitialAdmin: async () => invoke('get_initial_admin'),
+          acknowledgeInitialAdmin: async () => {
+            await invoke<boolean>('acknowledge_initial_admin');
+            return { success: true };
+          },
+          factoryReset: async (options: { confirmationToken: string }) => {
+            try {
+              await invoke<boolean>('factory_reset', { payload: options });
+              return { success: true, adminSetupRequired: true };
+            } catch (err) {
+              return { success: false, error: String(err) };
+            }
+          },
         },
       };
     }

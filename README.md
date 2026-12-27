@@ -2,7 +2,7 @@
 
 نظام نقاط بيع (POS) عربي كامل لسطح مكتب Windows يعمل بدون إنترنت (Offline-First)، أُعيد بناؤه باستخدام **Rust** و **Axum** و **Tauri 2** و **PostgreSQL** مع الحفاظ التام على نفس الهوية البصرية لنظام [ABDO-TECK/pos-desktop](https://github.com/ABDO-TECK/pos-desktop).
 
-> **الحالة الحالية:** الإصدار `0.1.0-alpha.7` — **المرحلة 7 من 10** (واجهة React الكاملة الـ 12 صفحة بنفس الهوية البصرية المستخرجة، مرتبطة بخادم Rust Axum وجسر Tauri 2/Web، مع العمل دون إنترنت `IndexedDB` + `offlineSync` + `ConflictResolutionDialog`، وبث `SSE`، ورسوم `Recharts`، وماسح `ZXing`، وطباعة ملصقات باركود `JsBarcode` محلياً بدون CDN).
+> **الحالة الحالية:** الإصدار `0.1.0-alpha.8` — **المرحلة 8 من 10 (اكتمال مسار Alpha بالكامل!)** (غلاف سطح المكتب Tauri 2، إدارة PostgreSQL المدمج/الخارجي، شاشات Splash وRecovery بالهوية البصرية الأصلية، خدمة LAN HTTPS عبر `rustls`/`rcgen` وجدار حماية Windows، توقيع شهادات QZ Tray بـ RSA-2048/SHA-512، النسخ الاحتياطي والاستعادة الذرّية، إعادة ضبط المصنع، التحديثات والقياسات عن بُعد، `pos-cli serve`، وملفات `Dockerfile` + `docker-compose.yml`).
 
 ---
 

@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 edition = "2021"
 license = "MIT"
 authors = ["ABDO-TECK"]
@@ -26,7 +26,7 @@ rust_decimal = { version = "1", features = ["serde-with-str"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 axum = "0.8"
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["cors", "compression-gzip", "trace"] }
+tower-http = { version = "0.6", features = ["cors", "compression-gzip", "trace", "fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls", "postgres", "chrono", "uuid", "rust_decimal", "migrate"] }
@@ -41,6 +41,14 @@ base64 = "0.22"
 async-stream = "0.3"
 futures-core = "0.3"
 krilla = "0.8"
+rcgen = { version = "0.13", features = ["pem", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rsa = { version = "0.9", features = ["sha2", "pem"] }
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "http1", "http2"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 pos-core = { path = "crates/pos-core" }
 pos-db = { path = "crates/pos-db" }
 pos-server = { path = "crates/pos-server" }

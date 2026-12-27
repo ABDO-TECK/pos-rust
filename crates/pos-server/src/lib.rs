@@ -1,10 +1,12 @@
 pub mod error;
+pub mod lan_server;
 pub mod middleware;
 pub mod pdf;
 pub mod routes;
 pub mod state;
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 use axum::extract::State;
 use axum::http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
@@ -18,9 +20,11 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
+use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 pub use error::ApiError;
+pub use lan_server::{LanAccessStatus, LanHttpsServer};
 pub use state::{AppState, PermissionCache, ServerConfig};
 
 #[derive(Debug, Clone, Serialize)]
@@ -64,7 +68,7 @@ async fn system_info_handler() -> Json<ApiResponse<SystemInfoData>> {
     let data = SystemInfoData {
         engine: "rust-axum",
         database: "postgresql",
-        phase: 7,
+        phase: 8,
         version: APP_VERSION,
         channel: detect_channel(APP_VERSION).as_str(),
     };
@@ -72,8 +76,13 @@ async fn system_info_handler() -> Json<ApiResponse<SystemInfoData>> {
     Json(ApiResponse::success("system info", data))
 }
 
-/// Builds the Axum router with security middleware and Phases 1-7 routes.
+/// Builds the Axum router with security middleware and all Phases 1-8 routes.
 pub fn build_router(state: AppState) -> Router {
+    build_router_with_spa(state, None)
+}
+
+/// Builds the Axum router and optionally serves a built React SPA directory.
+pub fn build_router_with_spa(state: AppState, static_dir: Option<PathBuf>) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::mirror_request())
         .allow_methods([
@@ -94,7 +103,7 @@ pub fn build_router(state: AppState) -> Router {
         ])
         .allow_credentials(true);
 
-    Router::new()
+    let mut router = Router::new()
         // Health & metadata
         .route("/api/health", get(health_handler))
         .route("/api/v1/health", get(health_handler))
@@ -319,6 +328,58 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/admin/error-logs",
             get(routes::diagnostics::list_error_logs),
         )
+        // Phase 8: Backup, QZ Signing, Updates, Telemetry & Fleet
+        .route("/api/v1/backup", get(routes::backup::download_backup))
+        .route("/api/v1/qz/cert", get(routes::backup::qz_cert))
+        .route("/api/v1/qz/sign", post(routes::backup::qz_sign))
+        .route("/api/v1/updates/status", get(routes::updates::status))
+        .route("/api/v1/updates/check", get(routes::updates::check))
+        .route("/api/v1/updates/history", get(routes::updates::history))
+        .route("/api/v1/updates/snapshots", get(routes::updates::snapshots))
+        .route(
+            "/api/v1/updates/channel",
+            get(routes::updates::get_channel).post(routes::updates::set_channel),
+        )
+        .route(
+            "/api/v1/updates/customer-status",
+            get(routes::updates::customer_status),
+        )
+        .route(
+            "/api/v1/updates/customer-result",
+            post(routes::updates::customer_result),
+        )
+        .route(
+            "/api/v1/telemetry/updates",
+            post(routes::updates::store_telemetry),
+        )
+        .route(
+            "/api/v1/admin/fleet/stats",
+            get(routes::updates::fleet_stats),
+        )
+        .route(
+            "/api/v1/admin/fleet/devices",
+            get(routes::updates::fleet_devices),
+        )
+        .route(
+            "/api/v1/admin/fleet/purge",
+            post(routes::updates::fleet_purge),
+        )
+        .route(
+            "/api/v1/admin/updates/recovery/diagnose",
+            get(routes::updates::recovery_diagnose),
+        )
+        .route(
+            "/api/v1/admin/updates/recovery/audit",
+            get(routes::updates::recovery_audit),
+        );
+
+    if let Some(dir) = static_dir.filter(|p| p.exists()) {
+        let index_file = dir.join("index.html");
+        let serve = ServeDir::new(&dir).not_found_service(ServeFile::new(index_file));
+        router = router.fallback_service(serve);
+    }
+
+    router
         .layer(axum_middleware::from_fn_with_state(
             state.clone(),
             middleware::csrf::csrf_middleware,
@@ -348,6 +409,11 @@ pub async fn start_server(
     });
 
     Ok((local_addr, handle))
+}
+
+/// Serves an existing Axum router on a bound TCP listener until the server exits.
+pub async fn serve_router(listener: TcpListener, router: Router) -> std::io::Result<()> {
+    axum::serve(listener, router).await
 }
 
 #[cfg(test)]
@@ -415,7 +481,7 @@ mod tests {
         let payload: serde_json::Value = serde_json::from_slice(&bytes).expect("valid json");
 
         assert_eq!(payload["data"]["engine"], "rust-axum");
-        assert_eq!(payload["data"]["phase"], 7);
+        assert_eq!(payload["data"]["phase"], 8);
     }
 
     #[tokio::test]

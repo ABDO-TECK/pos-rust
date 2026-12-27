@@ -1,6 +1,26 @@
+pub mod backup;
+pub mod firewall;
+pub mod postgres;
+pub mod qz_signing;
+pub mod tls;
+pub mod updater;
+
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+pub use backup::{
+    create_backup_bytes, list_backups, perform_factory_reset, restore_backup_file,
+    BackupSnapshotInfo,
+};
+pub use firewall::{configure_lan_firewall, remove_lan_firewall};
+pub use postgres::{ManagedPostgres, PgBinaries};
+pub use qz_signing::{normalize_qz_digest, QzSigner};
+pub use tls::LanTlsMaterial;
+pub use updater::{
+    check_github_release, compare_versions, is_newer_version, parse_semver, verify_sha256_hex,
+    version_matches_channel, UpdateCheckSummary,
+};
 
 /// Determines whether the desktop app runs its own bundled PostgreSQL runtime
 /// or connects to an external PostgreSQL server supplied via `DATABASE_URL`.

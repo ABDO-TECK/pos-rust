@@ -1,5 +1,8 @@
 use std::io::{self, Read};
+use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 use pos_core::{detect_channel, APP_VERSION};
@@ -8,7 +11,8 @@ use pos_db::{
     process_next_job, reset_password_by_email, run_migrations, seed_defaults, verify_database,
     DbConfig,
 };
-use pos_runtime::{PostgresMode, RuntimePaths};
+use pos_runtime::{PostgresMode, QzSigner, RuntimePaths};
+use pos_server::{build_router_with_spa, serve_router, AppState, ServerConfig};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -302,9 +306,109 @@ async fn main() -> ExitCode {
                 }
             }
         }
+        "serve" => {
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+                .try_init();
+
+            let host = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--host="))
+                .unwrap_or("0.0.0.0");
+            let port: u16 = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--port="))
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(8000);
+            let static_dir = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--static-dir="))
+                .map(PathBuf::from)
+                .or_else(|| {
+                    let candidate = PathBuf::from("frontend/dist");
+                    candidate.exists().then_some(candidate)
+                });
+
+            let bind_addr: SocketAddr = match format!("{host}:{port}").parse() {
+                Ok(a) => a,
+                Err(err) => {
+                    eprintln!("Invalid bind address {host}:{port}: {err}");
+                    return ExitCode::from(2);
+                }
+            };
+            let Ok(cfg) = require_db_config() else {
+                return ExitCode::from(2);
+            };
+            let pool = match connect_pool(&cfg).await {
+                Ok(p) => p,
+                Err(err) => {
+                    eprintln!("Database connection failed: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            if let Err(err) = run_migrations(&pool).await {
+                eprintln!("Migration failed: {err}");
+                pool.close().await;
+                return ExitCode::FAILURE;
+            }
+            if let Err(err) = seed_defaults(&pool).await {
+                eprintln!("Seed failed: {err}");
+                pool.close().await;
+                return ExitCode::FAILURE;
+            }
+            if let Ok(admin) = ensure_initial_admin(&pool).await {
+                if admin.created {
+                    tracing::info!(email = %admin.email, "Initial admin provisioned");
+                }
+            }
+            let _ = ensure_maintenance_jobs(&pool).await;
+
+            let paths = RuntimePaths::resolve_default();
+            let _ = paths.ensure_dirs();
+            let qz_signer = QzSigner::load_or_generate(&paths.config_dir)
+                .ok()
+                .map(Arc::new);
+            let server_cfg = ServerConfig::from_env();
+            let state = AppState::with_runtime(
+                pool.clone(),
+                server_cfg,
+                paths,
+                Some(cfg.database_url().to_string()),
+                qz_signer,
+            );
+            let router = build_router_with_spa(state, static_dir);
+
+            let worker_pool = pool.clone();
+            let worker = tokio::spawn(async move {
+                loop {
+                    match process_next_job(&worker_pool).await {
+                        Ok(outcome) if outcome.processed => {}
+                        _ => tokio::time::sleep(Duration::from_secs(10)).await,
+                    }
+                }
+            });
+
+            let listener = match tokio::net::TcpListener::bind(bind_addr).await {
+                Ok(l) => l,
+                Err(err) => {
+                    eprintln!("Failed to bind {bind_addr}: {err}");
+                    worker.abort();
+                    pool.close().await;
+                    return ExitCode::FAILURE;
+                }
+            };
+            tracing::info!("POS server listening on http://{bind_addr}");
+            let _ = tokio::select! {
+                res = serve_router(listener, router) => res,
+                _ = tokio::signal::ctrl_c() => Ok(()),
+            };
+            worker.abort();
+            pool.close().await;
+            ExitCode::SUCCESS
+        }
         other => {
             eprintln!(
-                "Unknown command: {other}. Available: version, status, migrate, seed, initialize-admin, reset-password, verify-db, process-jobs"
+                "Unknown command: {other}. Available: version, status, migrate, seed, initialize-admin, reset-password, verify-db, process-jobs, serve"
             );
             ExitCode::from(2)
         }

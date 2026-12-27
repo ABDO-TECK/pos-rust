@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <title>وضع الاسترداد</title>
+  <style>
+    :root {
+      --bg-color: #0b0f19;
+      --card-bg: #151d30;
+      --text-color: #e2e8f0;
+      --text-muted: #94a3b8;
+      --primary: #3b82f6;
+      --primary-hover: #2563eb;
+      --danger: #ef4444;
+      --danger-bg: rgba(239, 68, 68, 0.1);
+      --success: #10b981;
+      --border-color: #1e293b;
+    }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: 'Tajawal', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    body {
+      background-color: var(--bg-color);
+      color: var(--text-color);
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      padding: 20px;
+    }
+    .container {
+      width: 100%;
+      max-width: 760px;
+      background: var(--card-bg);
+      border: 1px solid var(--border-color);
+      border-radius: 12px;
+      padding: 30px;
+      box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3), 0 8px 10px -6px rgba(0, 0, 0, 0.3);
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 15px;
+      margin-bottom: 25px;
+      border-bottom: 1px solid var(--border-color);
+      padding-bottom: 20px;
+    }
+    .header-icon {
+      color: var(--danger);
+      width: 48px;
+      height: 48px;
+      flex-shrink: 0;
+    }
+    .title { font-size: 24px; font-weight: 700; }
+    .subtitle { font-size: 14px; color: var(--text-muted); margin-top: 4px; }
+    .alert-box {
+      background: var(--danger-bg);
+      border: 1px solid rgba(239, 68, 68, 0.25);
+      border-radius: 8px;
+      padding: 20px;
+      margin-bottom: 25px;
+    }
+    .alert-title {
+      color: var(--danger);
+      font-weight: 600;
+      font-size: 16px;
+      margin-bottom: 8px;
+    }
+    .alert-message {
+      font-size: 14px;
+      line-height: 1.6;
+      word-break: break-word;
+    }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 12px;
+      margin-top: 15px;
+      font-size: 13px;
+      color: var(--text-muted);
+      border-top: 1px solid rgba(239, 68, 68, 0.15);
+      padding-top: 12px;
+    }
+    .action-group { display: flex; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
+    .btn {
+      flex: 1;
+      min-width: 160px;
+      padding: 12px 20px;
+      border: none;
+      border-radius: 6px;
+      font-weight: 600;
+      font-size: 14px;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .btn-primary { background-color: var(--primary); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background-color: var(--primary-hover); }
+    .btn-secondary {
+      background-color: #1e293b;
+      color: var(--text-color);
+      border: 1px solid var(--border-color);
+    }
+    .btn-secondary:hover:not(:disabled) { background-color: #334155; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .diagnostics-panel {
+      background: rgba(0, 0, 0, 0.15);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 20px;
+      margin-top: 15px;
+      display: none;
+    }
+    .diagnostics-title {
+      font-size: 16px;
+      font-weight: 600;
+      margin-bottom: 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border-color);
+    }
+    .diagnostics-val {
+      background: #0a0e17;
+      color: #38bdf8;
+      padding: 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border-color);
+      font-family: monospace;
+      font-size: 12px;
+      white-space: pre-wrap;
+      word-break: break-all;
+      direction: ltr;
+      text-align: left;
+      max-height: 280px;
+      overflow-y: auto;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <svg class="header-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+      </svg>
+      <div>
+        <h1 class="title">وضع الاسترداد وإصلاح الأخطاء</h1>
+        <p class="subtitle">تعذر إكمال تشغيل قاعدة البيانات أو الخادم المحلي</p>
+      </div>
+    </div>
+
+    <div class="alert-box">
+      <div class="alert-title">تفاصيل الخطأ الأخير:</div>
+      <div class="alert-message" id="error-msg">جاري تحميل حالة الخطأ...</div>
+      <div class="meta-grid">
+        <div>مرحلة التشغيل: <span id="error-stage">—</span></div>
+        <div>الوقت: <span id="error-time">—</span></div>
+        <div>وضع PostgreSQL: <span id="pg-mode">—</span></div>
+        <div>الإصدار: <span id="app-version">—</span></div>
+      </div>
+    </div>
+
+    <div class="action-group">
+      <button class="btn btn-primary" id="btn-retry" type="button">إعادة المحاولة</button>
+      <button class="btn btn-secondary" id="btn-diag" type="button">عرض تشخيص النظام</button>
+    </div>
+
+    <div class="diagnostics-panel" id="diag-panel">
+      <div class="diagnostics-title">معلومات تشخيص النظام</div>
+      <pre class="diagnostics-val" id="diag-content">{}</pre>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const tauri = window.__TAURI_INTERNALS__;
+      const msgEl = document.getElementById('error-msg');
+      const stageEl = document.getElementById('error-stage');
+      const timeEl = document.getElementById('error-time');
+      const modeEl = document.getElementById('pg-mode');
+      const verEl = document.getElementById('app-version');
+      const diagPanel = document.getElementById('diag-panel');
+      const diagContent = document.getElementById('diag-content');
+      const btnRetry = document.getElementById('btn-retry');
+      const btnDiag = document.getElementById('btn-diag');
+
+      async function loadState() {
+        if (!tauri || typeof tauri.invoke !== 'function') {
+          msgEl.textContent = 'جسر Tauri غير متاح.';
+          return;
+        }
+        try {
+          const state = await tauri.invoke('get_recovery_state');
+          if (state) {
+            msgEl.textContent = state.message || 'لا توجد أخطاء مسجلة حالياً.';
+            stageEl.textContent = state.stage || '—';
+            timeEl.textContent = state.timestamp || '—';
+            modeEl.textContent = state.postgres_mode || '—';
+            verEl.textContent = state.version || '—';
+          }
+        } catch (err) {
+          msgEl.textContent = String(err);
+        }
+      }
+
+      btnDiag.addEventListener('click', async function () {
+        if (diagPanel.style.display === 'block') {
+          diagPanel.style.display = 'none';
+          btnDiag.textContent = 'عرض تشخيص النظام';
+          return;
+        }
+        diagPanel.style.display = 'block';
+        btnDiag.textContent = 'إخفاء تشخيص النظام';
+        try {
+          const diag = await tauri.invoke('get_recovery_diagnostics');
+          diagContent.textContent = JSON.stringify(diag, null, 2);
+        } catch (err) {
+          diagContent.textContent = String(err);
+        }
+      });
+
+      btnRetry.addEventListener('click', async function () {
+        btnRetry.disabled = true;
+        btnRetry.textContent = 'جاري إعادة المحاولة...';
+        try {
+          await tauri.invoke('retry_startup');
+        } catch (err) {
+          msgEl.textContent = String(err);
+        } finally {
+          btnRetry.disabled = false;
+          btnRetry.textContent = 'إعادة المحاولة';
+        }
+      });
+
+      loadState();
+    })();
+  </script>
+</body>
+</html>

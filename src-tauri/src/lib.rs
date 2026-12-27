@@ -1,10 +1,28 @@
 use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
+use chrono::Utc;
 use pos_core::{detect_channel, APP_VERSION};
-use pos_runtime::PostgresMode;
-use pos_server::{start_server, AppState};
-use serde::Serialize;
-use tauri::{Manager, State};
+use pos_db::{
+    connect_pool, ensure_initial_admin, ensure_maintenance_jobs, process_next_job,
+    reset_password_by_email, run_migrations, seed_defaults, DbConfig, InitialAdminResult, PgPool,
+};
+use pos_runtime::{
+    check_github_release, configure_lan_firewall, create_backup_bytes, list_backups,
+    perform_factory_reset, remove_lan_firewall, restore_backup_file, BackupSnapshotInfo,
+    ManagedPostgres, PostgresMode, QzSigner, RuntimePaths, UpdateCheckSummary,
+};
+use pos_server::{
+    build_router_with_spa, start_server, AppState, LanAccessStatus, LanHttpsServer, ServerConfig,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tauri::{AppHandle, Manager, RunEvent, State};
+use tokio::sync::Mutex;
+
+const DEFAULT_LAN_PORT: u16 = 8443;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RuntimeInfo {
@@ -14,46 +32,552 @@ pub struct RuntimeInfo {
     pub runtime_mode: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct StartupStatus {
+    pub stage: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RecoveryState {
+    pub stage: String,
+    pub message: String,
+    pub timestamp: String,
+    pub postgres_mode: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InitialAdminNotice {
+    pub email: String,
+    pub name: String,
+    pub password: String,
+    pub force_password_change: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RecoverPasswordPayload {
+    pub email: String,
+    pub password: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FactoryResetPayload {
+    #[serde(rename = "confirmationToken")]
+    pub confirmation_token: String,
+}
+
+#[derive(Clone)]
+pub struct DesktopState {
+    pub paths: RuntimePaths,
+    pub runtime_info: Arc<Mutex<RuntimeInfo>>,
+    pub startup_status: Arc<Mutex<StartupStatus>>,
+    pub recovery_state: Arc<Mutex<Option<RecoveryState>>>,
+    pub postgres: Arc<Mutex<Option<ManagedPostgres>>>,
+    pub pool: Arc<Mutex<Option<PgPool>>>,
+    pub server_state: Arc<Mutex<Option<AppState>>>,
+    pub lan_server: Arc<Mutex<Option<LanHttpsServer>>>,
+    pub qz_signer: Arc<Mutex<Option<Arc<QzSigner>>>>,
+    pub initial_admin: Arc<Mutex<Option<InitialAdminResult>>>,
+}
+
+impl DesktopState {
+    fn new(paths: RuntimePaths) -> Self {
+        let mode = PostgresMode::from_env();
+        Self {
+            paths,
+            runtime_info: Arc::new(Mutex::new(RuntimeInfo {
+                api_base_url: String::new(),
+                version: APP_VERSION.to_string(),
+                channel: detect_channel(APP_VERSION).as_str().to_string(),
+                runtime_mode: mode.as_str().to_string(),
+            })),
+            startup_status: Arc::new(Mutex::new(StartupStatus {
+                stage: "init".to_string(),
+                message: "جاري التهيئة...".to_string(),
+            })),
+            recovery_state: Arc::new(Mutex::new(None)),
+            postgres: Arc::new(Mutex::new(None)),
+            pool: Arc::new(Mutex::new(None)),
+            server_state: Arc::new(Mutex::new(None)),
+            lan_server: Arc::new(Mutex::new(None)),
+            qz_signer: Arc::new(Mutex::new(None)),
+            initial_admin: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    async fn set_status(&self, stage: &str, message: &str) {
+        let mut guard = self.startup_status.lock().await;
+        guard.stage = stage.to_string();
+        guard.message = message.to_string();
+    }
+
+    async fn record_failure(&self, stage: &str, message: String) {
+        let mode = PostgresMode::from_env();
+        let mut guard = self.recovery_state.lock().await;
+        *guard = Some(RecoveryState {
+            stage: stage.to_string(),
+            message,
+            timestamp: Utc::now().to_rfc3339(),
+            postgres_mode: mode.as_str().to_string(),
+            version: APP_VERSION.to_string(),
+        });
+    }
+}
+
+async fn bootstrap_runtime(desktop: &DesktopState) -> Result<String, (String, String)> {
+    desktop
+        .set_status("directories", "جاري تجهيز مجلدات البيانات...")
+        .await;
+    desktop
+        .paths
+        .ensure_dirs()
+        .map_err(|err| ("directories".to_string(), err.to_string()))?;
+
+    desktop
+        .set_status("postgres", "جاري تشغيل قاعدة البيانات PostgreSQL...")
+        .await;
+    let managed = ManagedPostgres::start(&desktop.paths)
+        .map_err(|err| ("postgres".to_string(), err))?;
+    let db_url = managed.database_url().to_string();
+    let mode_str = managed.mode().as_str().to_string();
+    *desktop.postgres.lock().await = Some(managed);
+
+    desktop
+        .set_status("connect", "جاري الاتصال بقاعدة البيانات...")
+        .await;
+    let cfg = DbConfig::new(db_url.clone());
+    let pool = connect_pool(&cfg)
+        .await
+        .map_err(|err| ("connect".to_string(), err.to_string()))?;
+
+    desktop
+        .set_status("migrate", "جاري تطبيق الترحيلات والتحقق من المخطط...")
+        .await;
+    run_migrations(&pool)
+        .await
+        .map_err(|err| ("migrate".to_string(), err.to_string()))?;
+    seed_defaults(&pool)
+        .await
+        .map_err(|err| ("seed".to_string(), err.to_string()))?;
+    let admin = ensure_initial_admin(&pool)
+        .await
+        .map_err(|err| ("admin".to_string(), err.to_string()))?;
+    if admin.created {
+        *desktop.initial_admin.lock().await = Some(admin);
+    }
+    let _ = ensure_maintenance_jobs(&pool).await;
+
+    desktop
+        .set_status("certs", "جاري تهيئة شهادات الطباعة والتشفير...")
+        .await;
+    let qz_signer = QzSigner::load_or_generate(&desktop.paths.config_dir)
+        .ok()
+        .map(Arc::new);
+    *desktop.qz_signer.lock().await = qz_signer.clone();
+
+    desktop
+        .set_status("server", "جاري تشغيل خادم API المحلي...")
+        .await;
+    let server_cfg = ServerConfig::from_env();
+    let app_state = AppState::with_runtime(
+        pool.clone(),
+        server_cfg,
+        desktop.paths.clone(),
+        Some(db_url),
+        qz_signer,
+    );
+    let bind_addr: SocketAddr = "127.0.0.1:0".parse().expect("valid loopback");
+    let (local_addr, _handle) = start_server(bind_addr, app_state.clone())
+        .await
+        .map_err(|err| ("server".to_string(), err.to_string()))?;
+    let api_base_url = format!("http://{local_addr}");
+
+    // Spawn lightweight background job worker.
+    let worker_pool = pool.clone();
+    tokio::spawn(async move {
+        loop {
+            match process_next_job(&worker_pool).await {
+                Ok(outcome) if outcome.processed => {}
+                _ => tokio::time::sleep(Duration::from_secs(10)).await,
+            }
+        }
+    });
+
+    *desktop.pool.lock().await = Some(pool);
+    *desktop.server_state.lock().await = Some(app_state);
+    *desktop.runtime_info.lock().await = RuntimeInfo {
+        api_base_url: api_base_url.clone(),
+        version: APP_VERSION.to_string(),
+        channel: detect_channel(APP_VERSION).as_str().to_string(),
+        runtime_mode: mode_str,
+    };
+    *desktop.recovery_state.lock().await = None;
+    desktop.set_status("ready", "تم التشغيل بنجاح").await;
+
+    Ok(api_base_url)
+}
+
+fn reveal_main_and_close_splash(app: &AppHandle, show_recovery: bool) {
+    if let Some(main_win) = app.get_webview_window("main") {
+        if show_recovery {
+            let _ = main_win.navigate(
+                "recovery.html"
+                    .parse()
+                    .unwrap_or_else(|_| "http://tauri.localhost/recovery.html".parse().expect("url")),
+            );
+        }
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+    }
+    if let Some(splash_win) = app.get_webview_window("splash") {
+        let _ = splash_win.close();
+    }
+}
+
 #[tauri::command]
 fn get_app_version() -> &'static str {
     APP_VERSION
 }
 
 #[tauri::command]
-fn get_runtime_info(info: State<'_, RuntimeInfo>) -> RuntimeInfo {
-    info.inner().clone()
+async fn get_runtime_info(state: State<'_, DesktopState>) -> Result<RuntimeInfo, String> {
+    Ok(state.runtime_info.lock().await.clone())
 }
 
-/// Runs the Tauri 2 desktop application with an embedded Axum API server.
+#[tauri::command]
+async fn get_startup_status(state: State<'_, DesktopState>) -> Result<StartupStatus, String> {
+    Ok(state.startup_status.lock().await.clone())
+}
+
+#[tauri::command]
+async fn get_recovery_state(
+    state: State<'_, DesktopState>,
+) -> Result<Option<RecoveryState>, String> {
+    Ok(state.recovery_state.lock().await.clone())
+}
+
+#[tauri::command]
+async fn get_recovery_diagnostics(
+    state: State<'_, DesktopState>,
+) -> Result<serde_json::Value, String> {
+    let runtime_info = state.runtime_info.lock().await.clone();
+    let recovery = state.recovery_state.lock().await.clone();
+    let backups = list_backups(&state.paths.backups_dir);
+    Ok(json!({
+        "version": APP_VERSION,
+        "runtime_info": runtime_info,
+        "paths": state.paths,
+        "recovery": recovery,
+        "backups_count": backups.len(),
+        "latest_backup": backups.first(),
+    }))
+}
+
+#[tauri::command]
+async fn retry_startup(app: AppHandle, state: State<'_, DesktopState>) -> Result<bool, String> {
+    match bootstrap_runtime(&state).await {
+        Ok(_) => {
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.eval("window.location.href = 'index.html';");
+            }
+            Ok(true)
+        }
+        Err((stage, msg)) => {
+            state.record_failure(&stage, msg.clone()).await;
+            Err(msg)
+        }
+    }
+}
+
+#[tauri::command]
+async fn get_qz_cert(state: State<'_, DesktopState>) -> Result<Option<String>, String> {
+    if let Some(signer) = state.qz_signer.lock().await.clone() {
+        return Ok(Some(signer.certificate_pem().to_string()));
+    }
+    let signer = QzSigner::load_or_generate(&state.paths.config_dir)?;
+    let pem = signer.certificate_pem().to_string();
+    *state.qz_signer.lock().await = Some(Arc::new(signer));
+    Ok(Some(pem))
+}
+
+#[tauri::command]
+async fn sign_qz_message(
+    state: State<'_, DesktopState>,
+    to_sign: String,
+) -> Result<Option<String>, String> {
+    let signer = match state.qz_signer.lock().await.clone() {
+        Some(s) => s,
+        None => {
+            let s = Arc::new(QzSigner::load_or_generate(&state.paths.config_dir)?);
+            *state.qz_signer.lock().await = Some(s.clone());
+            s
+        }
+    };
+    Ok(signer.sign_digest(&to_sign).ok())
+}
+
+#[tauri::command]
+async fn enable_lan_access(state: State<'_, DesktopState>) -> Result<LanAccessStatus, String> {
+    if let Some(existing) = state.lan_server.lock().await.as_ref() {
+        return Ok(LanAccessStatus {
+            enabled: true,
+            port: existing.port(),
+            protocol: "https",
+            firewall_configured: true,
+            firewall_required: false,
+            error: None,
+        });
+    }
+
+    let Some(app_state) = state.server_state.lock().await.clone() else {
+        return Err("الخادم المحلي غير جاهز بعد".to_string());
+    };
+
+    let bind_addr: SocketAddr = format!("0.0.0.0:{DEFAULT_LAN_PORT}")
+        .parse()
+        .map_err(|e| format!("{e}"))?;
+    let router = build_router_with_spa(app_state, None);
+    let server = LanHttpsServer::start(bind_addr, &state.paths.config_dir, router).await?;
+    let port = server.port();
+    *state.lan_server.lock().await = Some(server);
+
+    let fw_ok = configure_lan_firewall(&state.paths.config_dir, port).unwrap_or(false);
+    Ok(LanAccessStatus {
+        enabled: true,
+        port,
+        protocol: "https",
+        firewall_configured: fw_ok,
+        firewall_required: !fw_ok,
+        error: if fw_ok {
+            None
+        } else {
+            Some("تم تشغيل الخدمة، لكن تعذر إضافة قاعدة جدار الحماية تلقائياً.".to_string())
+        },
+    })
+}
+
+#[tauri::command]
+async fn disable_lan_access(state: State<'_, DesktopState>) -> Result<LanAccessStatus, String> {
+    let port = match state.lan_server.lock().await.take() {
+        Some(server) => {
+            let p = server.port();
+            server.stop().await;
+            p
+        }
+        None => DEFAULT_LAN_PORT,
+    };
+    let fw_removed = remove_lan_firewall(&state.paths.config_dir, port).unwrap_or(false);
+    Ok(LanAccessStatus {
+        enabled: false,
+        port,
+        protocol: "https",
+        firewall_configured: !fw_removed,
+        firewall_required: !fw_removed,
+        error: None,
+    })
+}
+
+#[tauri::command]
+async fn get_lan_status(state: State<'_, DesktopState>) -> Result<LanAccessStatus, String> {
+    if let Some(server) = state.lan_server.lock().await.as_ref() {
+        return Ok(LanAccessStatus {
+            enabled: true,
+            port: server.port(),
+            protocol: "https",
+            firewall_configured: true,
+            firewall_required: false,
+            error: None,
+        });
+    }
+    Ok(LanAccessStatus {
+        enabled: false,
+        port: DEFAULT_LAN_PORT,
+        protocol: "https",
+        firewall_configured: false,
+        firewall_required: false,
+        error: None,
+    })
+}
+
+#[tauri::command]
+async fn get_initial_admin(
+    state: State<'_, DesktopState>,
+) -> Result<Option<InitialAdminNotice>, String> {
+    let guard = state.initial_admin.lock().await;
+    Ok(guard.as_ref().and_then(|a| {
+        Some(InitialAdminNotice {
+            email: a.email.clone(),
+            name: "مدير النظام".to_string(),
+            password: a.temporary_password.clone()?,
+            force_password_change: true,
+        })
+    }))
+}
+
+#[tauri::command]
+async fn acknowledge_initial_admin(state: State<'_, DesktopState>) -> Result<bool, String> {
+    *state.initial_admin.lock().await = None;
+    Ok(true)
+}
+
+#[tauri::command]
+async fn recover_password(
+    state: State<'_, DesktopState>,
+    payload: RecoverPasswordPayload,
+) -> Result<bool, String> {
+    let Some(pool) = state.pool.lock().await.clone() else {
+        return Err("قاعدة البيانات غير متصلة".to_string());
+    };
+    reset_password_by_email(&pool, &payload.email, &payload.password)
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+async fn create_local_backup(state: State<'_, DesktopState>) -> Result<String, String> {
+    let Some(pool) = state.pool.lock().await.clone() else {
+        return Err("قاعدة البيانات غير متصلة".to_string());
+    };
+    let db_url = state
+        .server_state
+        .lock()
+        .await
+        .as_ref()
+        .and_then(|s| s.database_url.clone());
+    let (filename, _) =
+        create_backup_bytes(&pool, db_url.as_deref(), &state.paths.backups_dir).await?;
+    Ok(filename)
+}
+
+#[tauri::command]
+async fn list_local_backups(
+    state: State<'_, DesktopState>,
+) -> Result<Vec<BackupSnapshotInfo>, String> {
+    Ok(list_backups(&state.paths.backups_dir))
+}
+
+#[tauri::command]
+async fn restore_backup_from_path(
+    state: State<'_, DesktopState>,
+    path: String,
+) -> Result<String, String> {
+    let Some(pool) = state.pool.lock().await.clone() else {
+        return Err("قاعدة البيانات غير متصلة".to_string());
+    };
+    let db_url = state
+        .server_state
+        .lock()
+        .await
+        .as_ref()
+        .and_then(|s| s.database_url.clone());
+    restore_backup_file(
+        &pool,
+        db_url.as_deref(),
+        &state.paths.backups_dir,
+        &PathBuf::from(path),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn factory_reset(
+    state: State<'_, DesktopState>,
+    payload: FactoryResetPayload,
+) -> Result<bool, String> {
+    if payload.confirmation_token != "RESET_POS_DATA" {
+        return Err("رمز التأكيد غير صحيح".to_string());
+    }
+    let Some(pool) = state.pool.lock().await.clone() else {
+        return Err("قاعدة البيانات غير متصلة".to_string());
+    };
+    let db_url = state
+        .server_state
+        .lock()
+        .await
+        .as_ref()
+        .and_then(|s| s.database_url.clone());
+    let admin = perform_factory_reset(&pool, db_url.as_deref(), &state.paths).await?;
+    *state.initial_admin.lock().await = Some(admin);
+    Ok(true)
+}
+
+#[tauri::command]
+async fn check_desktop_update() -> Result<UpdateCheckSummary, String> {
+    let channel = detect_channel(APP_VERSION).as_str();
+    Ok(check_github_release(channel, APP_VERSION).await)
+}
+
+/// Runs the Tauri 2 desktop application with managed PostgreSQL, Axum server,
+/// splash/recovery consoles, LAN HTTPS, QZ signing, and backup/reset commands.
 pub fn run() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .try_init();
 
-    let bind_addr: SocketAddr = "127.0.0.1:0".parse().expect("valid loopback address");
-    let mode = PostgresMode::from_env();
+    let paths = RuntimePaths::resolve_default();
+    let desktop_state = DesktopState::new(paths);
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
+        .manage(desktop_state.clone())
         .setup(move |app| {
-            let api_base_url = tauri::async_runtime::block_on(async {
-                let (addr, _handle) = start_server(bind_addr, AppState::default())
-                    .await
-                    .expect("start embedded Axum server");
-                format!("http://{addr}")
+            let handle = app.handle().clone();
+            let boot_state = desktop_state.clone();
+            tauri::async_runtime::spawn(async move {
+                match bootstrap_runtime(&boot_state).await {
+                    Ok(url) => {
+                        tracing::info!("Embedded Axum server ready at {url}");
+                        reveal_main_and_close_splash(&handle, false);
+                    }
+                    Err((stage, msg)) => {
+                        tracing::error!("Startup failed at stage {stage}: {msg}");
+                        boot_state.record_failure(&stage, msg).await;
+                        reveal_main_and_close_splash(&handle, true);
+                    }
+                }
             });
-
-            tracing::info!("Embedded Axum server listening at {api_base_url}");
-
-            app.manage(RuntimeInfo {
-                api_base_url,
-                version: APP_VERSION.to_string(),
-                channel: detect_channel(APP_VERSION).as_str().to_string(),
-                runtime_mode: mode.as_str().to_string(),
-            });
-
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_app_version, get_runtime_info])
-        .run(tauri::generate_context!())
-        .expect("error while running POS Desktop");
+        .invoke_handler(tauri::generate_handler![
+            get_app_version,
+            get_runtime_info,
+            get_startup_status,
+            get_recovery_state,
+            get_recovery_diagnostics,
+            retry_startup,
+            get_qz_cert,
+            sign_qz_message,
+            enable_lan_access,
+            disable_lan_access,
+            get_lan_status,
+            get_initial_admin,
+            acknowledge_initial_admin,
+            recover_password,
+            create_local_backup,
+            list_local_backups,
+            restore_backup_from_path,
+            factory_reset,
+            check_desktop_update,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building POS Desktop");
+
+    app.run(|handle, event| {
+        if let RunEvent::Exit = event {
+            let state = handle.state::<DesktopState>().inner().clone();
+            tauri::async_runtime::block_on(async move {
+                if let Some(lan) = state.lan_server.lock().await.take() {
+                    lan.stop().await;
+                }
+                if let Some(pool) = state.pool.lock().await.take() {
+                    pool.close().await;
+                }
+                if let Some(mut pg) = state.postgres.lock().await.take() {
+                    pg.shutdown();
+                }
+            });
+        }
+    });
 }

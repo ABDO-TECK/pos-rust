@@ -1,0 +1,40 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pos_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pos_strong_password_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-pos_db}
+    volumes:
+      - pos_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pos_user} -d ${POSTGRES_DB:-pos_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  pos-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-pos_user}:${POSTGRES_PASSWORD:-pos_strong_password_change_me}@postgres:5432/${POSTGRES_DB:-pos_db}
+      CSRF_SECRET: ${CSRF_SECRET:-change-this-csrf-secret-to-at-least-32-random-chars}
+      SECURE_COOKIES: ${SECURE_COOKIES:-false}
+      POS_UPDATES_DISABLED: ${POS_UPDATES_DISABLED:-0}
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "${POS_PORT:-8000}:8000"
+    volumes:
+      - pos_data:/root/.local/share/pos-system
+      - pos_config:/root/.config/pos-system
+
+volumes:
+  pos_pgdata:
+  pos_data:
+  pos_config:

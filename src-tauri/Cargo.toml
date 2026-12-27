@@ -18,7 +18,9 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+chrono.workspace = true
 pos-core.workspace = true
+pos-db.workspace = true
 pos-runtime.workspace = true
 pos-server.workspace = true
 serde.workspace = true

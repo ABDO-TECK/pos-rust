@@ -6,6 +6,7 @@ import SectionTitle from '../../components/common/SectionTitle'
 import LocalQrCode from '../../components/LocalQrCode'
 import useNetworkAccessStore from '../../store/networkAccessStore'
 import { useConfirmStore } from '../../store/confirmStore'
+import { isDesktopRuntime } from '../../runtime/bridge'
 import styles from './NetworkAccessSection.module.css'
 
 interface NetworkInfoData {
@@ -85,7 +86,7 @@ export default function NetworkAccessSection() {
   // Generate connection options based on local IPs
   const ips = networkInfo?.ips || []
   const connectionOptions: Array<{ label: string; url: string; note?: string; type: 'web' | 'electron-http' | 'electron-https' }> = []
-  const isElectron = window.location.protocol === 'app:'
+  const isElectron = isDesktopRuntime()
 
   ips.forEach(ip => {
     if (isElectron) {

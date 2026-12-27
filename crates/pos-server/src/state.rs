@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use pos_db::{generate_random_hex, PgPool};
+use pos_runtime::{QzSigner, RuntimePaths};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -195,6 +196,9 @@ pub struct AppState {
     pub rate_limiter: Arc<RateLimiter>,
     pub perm_cache: Arc<PermissionCache>,
     pub log_store: LogStore,
+    pub runtime_paths: RuntimePaths,
+    pub database_url: Option<String>,
+    pub qz_signer: Option<Arc<QzSigner>>,
 }
 
 impl Default for AppState {
@@ -205,6 +209,9 @@ impl Default for AppState {
             rate_limiter: Arc::new(RateLimiter::new()),
             perm_cache: Arc::new(PermissionCache::default()),
             log_store: LogStore::default(),
+            runtime_paths: RuntimePaths::resolve_default(),
+            database_url: None,
+            qz_signer: None,
         }
     }
 }
@@ -221,9 +228,26 @@ impl AppState {
         Self {
             db: Some(db),
             config: Arc::new(config),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_runtime(
+        db: PgPool,
+        config: ServerConfig,
+        runtime_paths: RuntimePaths,
+        database_url: Option<String>,
+        qz_signer: Option<Arc<QzSigner>>,
+    ) -> Self {
+        Self {
+            db: Some(db),
+            config: Arc::new(config),
             rate_limiter: Arc::new(RateLimiter::new()),
             perm_cache: Arc::new(PermissionCache::default()),
             log_store: LogStore::default(),
+            runtime_paths,
+            database_url,
+            qz_signer,
         }
     }
 }

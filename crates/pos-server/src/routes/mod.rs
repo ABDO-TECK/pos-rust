@@ -1,5 +1,6 @@
 pub mod audit_logs;
 pub mod auth;
+pub mod backup;
 pub mod branches;
 pub mod catalog_sync;
 pub mod categories;
@@ -15,4 +16,5 @@ pub mod sales;
 pub mod settings;
 pub mod sse;
 pub mod suppliers;
+pub mod updates;
 pub mod users;
