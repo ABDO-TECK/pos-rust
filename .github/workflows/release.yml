@@ -182,22 +182,22 @@ jobs:
           CHANNEL: ${{ needs.verify.outputs.channel }}
           PRERELEASE: ${{ needs.verify.outputs.prerelease }}
         run: |
-          $tag = "v$VERSION"
+          $tag = "v$env:VERSION"
           $notes = @(
-            "## POS Desktop Rust + PostgreSQL — $tag ($CHANNEL)"
+            "## POS Desktop Rust + PostgreSQL - $tag ($env:CHANNEL)"
             ""
             "- Automated build and verification completed on GitHub Actions."
-            "- Includes Windows x64 NSIS installer, `pos-cli.exe`, and `SHA256SUMS.txt`."
+            '- Includes Windows x64 NSIS installer, `pos-cli.exe`, and `SHA256SUMS.txt`.'
           ) -join "`n"
           $notesFile = "release-notes.md"
           $notes | Set-Content -Path $notesFile -Encoding utf8
 
-          $assets = (Get-ChildItem "release-artifacts" -File | Select-Object -ExpandProperty FullName)
-          $args = @("release", "create", $tag) + $assets + @("--title", "POS Desktop $tag", "--notes-file", $notesFile)
-          if ($PRERELEASE -eq "true") {
-            $args += "--prerelease"
+          $assets = @(Get-ChildItem "release-artifacts" -File | Select-Object -ExpandProperty FullName)
+          $ghArgs = @("release", "create", $tag) + $assets + @("--title", "POS Desktop $tag", "--notes-file", $notesFile)
+          if ($env:PRERELEASE -eq "true") {
+            $ghArgs += "--prerelease"
           } else {
-            $args += "--latest"
+            $ghArgs += "--latest"
           }
 
-          gh @args
+          gh @ghArgs
