@@ -13,14 +13,17 @@ use crate::RuntimePaths;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(target_os = "windows")]
 fn quiet_command(program: &Path) -> Command {
+    use std::os::windows::process::CommandExt;
     let mut cmd = Command::new(program);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
+}
+
+#[cfg(not(target_os = "windows"))]
+fn quiet_command(program: &Path) -> Command {
+    Command::new(program)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
