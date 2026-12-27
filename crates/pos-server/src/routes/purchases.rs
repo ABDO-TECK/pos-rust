@@ -541,7 +541,7 @@ pub async fn list_purchases(
             let d = NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| {
                 ApiError::validation("تاريخ غير صالح", json!({ "date_from": ["YYYY-MM-DD"] }))
             })?;
-            Some(DateTime::from_naive_utc_and_offset(
+            Some(DateTime::<Utc>::from_naive_utc_and_offset(
                 d.and_hms_opt(0, 0, 0).expect("midnight"),
                 Utc,
             ))
@@ -553,7 +553,7 @@ pub async fn list_purchases(
             let d = NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| {
                 ApiError::validation("تاريخ غير صالح", json!({ "date_to": ["YYYY-MM-DD"] }))
             })?;
-            Some(DateTime::from_naive_utc_and_offset(
+            Some(DateTime::<Utc>::from_naive_utc_and_offset(
                 d.and_hms_opt(23, 59, 59).expect("eod"),
                 Utc,
             ))

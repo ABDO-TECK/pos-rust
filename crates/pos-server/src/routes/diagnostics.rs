@@ -170,7 +170,7 @@ pub async fn metrics(
         .date_naive()
         .and_hms_opt(0, 0, 0)
         .expect("midnight");
-    let day_start = chrono::DateTime::from_naive_utc_and_offset(today_start, Utc);
+    let day_start = chrono::DateTime::<Utc>::from_naive_utc_and_offset(today_start, Utc);
     let day_end = day_start + chrono::Duration::days(1);
 
     let today_sales_count: i64 = sqlx::query_scalar(

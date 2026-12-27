@@ -178,8 +178,10 @@ pub async fn daily(
         })?,
         None => Utc::now().date_naive(),
     };
-    let day_start =
-        DateTime::from_naive_utc_and_offset(date.and_hms_opt(0, 0, 0).expect("midnight"), Utc);
+    let day_start = DateTime::<Utc>::from_naive_utc_and_offset(
+        date.and_hms_opt(0, 0, 0).expect("midnight"),
+        Utc,
+    );
     let day_end = day_start + chrono::Duration::days(1);
 
     let page = query.page.unwrap_or(1).clamp(1, 1000);
@@ -429,7 +431,7 @@ pub async fn top_products(
             let d = NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| {
                 ApiError::validation("تاريخ غير صالح", json!({ "from": ["YYYY-MM-DD"] }))
             })?;
-            Some(DateTime::from_naive_utc_and_offset(
+            Some(DateTime::<Utc>::from_naive_utc_and_offset(
                 d.and_hms_opt(0, 0, 0).expect("midnight"),
                 Utc,
             ))
@@ -441,7 +443,7 @@ pub async fn top_products(
             let d = NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| {
                 ApiError::validation("تاريخ غير صالح", json!({ "to": ["YYYY-MM-DD"] }))
             })?;
-            Some(DateTime::from_naive_utc_and_offset(
+            Some(DateTime::<Utc>::from_naive_utc_and_offset(
                 d.and_hms_opt(23, 59, 59).expect("eod"),
                 Utc,
             ))
@@ -497,8 +499,10 @@ pub async fn summary(
     let pool = require_pool(&state)?;
     let branch_id = auth.user.branch_id;
     let today = Utc::now().date_naive();
-    let day_start =
-        DateTime::from_naive_utc_and_offset(today.and_hms_opt(0, 0, 0).expect("midnight"), Utc);
+    let day_start = DateTime::<Utc>::from_naive_utc_and_offset(
+        today.and_hms_opt(0, 0, 0).expect("midnight"),
+        Utc,
+    );
     let day_end = day_start + chrono::Duration::days(1);
     let (month_start, month_end) = month_range(today.month(), today.year())?;
 
