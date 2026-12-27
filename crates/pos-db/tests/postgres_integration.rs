@@ -214,5 +214,9 @@ async fn migrations_seeds_triggers_branch_isolation_and_admin_lifecycle() {
         .await
         .expect("cleanup admin user");
 
+    let _ = sqlx::query("SELECT pg_advisory_unlock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await;
+    drop(lock_conn);
     pool.close().await;
 }

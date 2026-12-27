@@ -487,5 +487,9 @@ async fn phase3_auth_csrf_rotation_rbac_and_admin_endpoints() {
         .await
         .expect("restore tax_rate");
 
+    let _ = sqlx::query("SELECT pg_advisory_unlock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await;
+    drop(lock_conn);
     pool.close().await;
 }

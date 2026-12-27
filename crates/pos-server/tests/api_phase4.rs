@@ -521,5 +521,11 @@ async fn phase4_categories_products_sync_inventory_and_live_sse() {
         .await
         .expect("clean users");
 
+    // Drop PgListener and release advisory lock BEFORE closing the pool to avoid sqlx 0.8 shutdown deadlock
+    drop(listener);
+    let _ = sqlx::query("SELECT pg_advisory_unlock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await;
+    drop(lock_conn);
     pool.close().await;
 }
