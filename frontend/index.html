@@ -4,16 +4,19 @@
     <meta charset="UTF-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* https://127.0.0.1:* https://localhost:* ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http://localhost:* https://localhost:* ws://localhost:* wss://localhost:* http://127.0.0.1:* https://127.0.0.1:* ws://127.0.0.1:* wss://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'self'"
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="manifest" href="/manifest.json" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>نظام نقاط البيع - POS Desktop (Rust)</title>
-    <meta name="description" content="نظام نقاط بيع عربي متكامل مبني بـ Rust و Tauri 2 و PostgreSQL" />
+    <title>نظام الكاشير - سوبر ماركت</title>
+    <meta name="description" content="نظام POS متكامل لإدارة السوبر ماركت" />
   </head>
   <body>
     <div id="root"></div>
+    <!-- QZ Tray: must be loaded as plain (non-module) scripts BEFORE React -->
+    <script src="/qz/qz-tray.js"></script>
+    <script src="/qz/qz-config.js"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

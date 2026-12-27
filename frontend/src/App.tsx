@@ -1,373 +1,248 @@
-import { useEffect, useState } from 'react';
-import {
-  Activity,
-  CheckCircle2,
-  Database,
-  Layers,
-  Menu,
-  Moon,
-  Palette,
-  RefreshCw,
-  Server,
-  ShieldCheck,
-  ShoppingCart,
-  Sun,
-  X,
-} from 'lucide-react';
-import {
-  fetchHealth,
-  getRuntimeInfo,
-  isTauriRuntime,
-  type HealthData,
-  type RuntimeInfo,
-} from './runtime/bridge';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import { Toaster } from 'react-hot-toast'
+import { lazy, Suspense, useEffect } from 'react'
+import Layout from './components/layout/Layout'
+import ErrorBoundary from './components/ui/ErrorBoundary'
+import useAuthStore from './store/authStore'
+import useSettingsStore from './store/settingsStore'
+import useThemeStore from './store/themeStore'
+import ConfirmModal from './components/common/ConfirmModal'
+import ForcePasswordChangeModal from './components/common/ForcePasswordChangeModal'
+import { useInventorySSE } from './hooks/useInventorySSE'
+import { ConflictResolutionDialog } from './components/ConflictResolutionDialog'
+import { useConfirmStore } from './store/confirmStore'
+import NetworkAccessManager from './components/NetworkAccessManager'
 
-const THEME_KEY = 'pos_ui_theme';
-
-interface PhaseCardItem {
-  phase: number;
-  version: string;
-  title: string;
-  status: 'done' | 'next' | 'planned';
+/**
+ * Retry wrapper for lazy imports — handles transient network/SSL failures.
+ * Retries up to `maxRetries` times with exponential delay before reloading the page.
+ * Uses a counter to prevent infinite reload loops (max 1 reload per session).
+ */
+function lazyRetry(importFn: () => Promise<{ default: React.ComponentType<unknown> }>, maxRetries = 2) {
+  return lazy(() => {
+    const attempt = (retriesLeft: number): Promise<{ default: React.ComponentType<unknown> }> =>
+      importFn().catch((err: unknown) => {
+        if (retriesLeft > 0) {
+          return new Promise((resolve) => setTimeout(resolve, 500)).then(() =>
+            attempt(retriesLeft - 1)
+          )
+        }
+        // All retries failed — force a full page reload (clears stale chunks)
+        // but only once to prevent infinite loops
+        const reloadCount = parseInt(sessionStorage.getItem('chunk_reload_count') || '0', 10)
+        if (reloadCount < 1) {
+          sessionStorage.setItem('chunk_reload_count', String(reloadCount + 1))
+          window.location.reload()
+        }
+        throw err
+      })
+    return attempt(maxRetries)
+  })
 }
 
-const PHASES: PhaseCardItem[] = [
-  { phase: 1, version: 'v0.1.0-alpha.1', title: 'التأسيس والهوية البصرية و CI/CD', status: 'done' },
-  { phase: 2, version: 'v0.1.0-alpha.2', title: 'مخطط PostgreSQL وترحيلات pos-db', status: 'done' },
-  { phase: 3, version: 'v0.1.0-alpha.3', title: 'خادم Axum والأمان و RBAC', status: 'done' },
-  { phase: 4, version: 'v0.1.0-alpha.4', title: 'المنتجات والأقسام والمزامنة و SSE', status: 'done' },
-  { phase: 5, version: 'v0.1.0-alpha.5', title: 'محرك المبيعات والولاء والمهام الخلفية', status: 'done' },
-  { phase: 6, version: 'v0.1.0-alpha.6', title: 'العملاء والموردون والتقارير و PDF', status: 'done' },
-  { phase: 7, version: 'v0.1.0-alpha.7', title: 'دمج واجهة React الـ 12 صفحة كاملة', status: 'next' },
-  { phase: 8, version: 'v0.1.0-alpha.8', title: 'Tauri 2 + PostgreSQL المحمول + LAN', status: 'planned' },
-  { phase: 9, version: 'v0.1.0-beta.x', title: 'اختبار شامل E2E ومميزات جديدة', status: 'planned' },
-  { phase: 10, version: 'v1.0.0', title: 'المراجعة الأمنية والإصدار المستقر', status: 'planned' },
-];
+// Code splitting via lazy imports with retry
+const Login     = lazyRetry(() => import('./pages/Login'))
+const POS       = lazyRetry(() => import('./pages/Pos'))
+const Products  = lazyRetry(() => import('./pages/Products'))
+const Suppliers = lazyRetry(() => import('./pages/Suppliers'))
+const Reports   = lazyRetry(() => import('./pages/Reports'))
+const Users     = lazyRetry(() => import('./pages/Users'))
+const Sales     = lazyRetry(() => import('./pages/Sales'))
+const Settings  = lazyRetry(() => import('./pages/Settings'))
+const Customers = lazyRetry(() => import('./pages/Customers'))
+const Expenses  = lazyRetry(() => import('./pages/Expenses'))
+const Branches  = lazyRetry(() => import('./pages/Branches'))
+const Inventory = lazyRetry(() => import('./pages/Inventory'))
 
-export default function App() {
-  const [dark, setDark] = useState<boolean>(
-    () => document.documentElement.dataset.theme === 'dark'
-  );
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
-  const [health, setHealth] = useState<HealthData | null>(null);
-  const [healthError, setHealthError] = useState<string | null>(null);
-  const [checking, setChecking] = useState(false);
+function PageLoader() {
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh' }}>
+      <span className="spinner" style={{ width: '2rem', height: '2rem', borderWidth: '3px' }} />
+    </div>
+  )
+}
 
-  const toggleTheme = () => {
-    const next = !dark;
-    const apply = () => {
-      if (next) {
-        document.documentElement.dataset.theme = 'dark';
-        localStorage.setItem(THEME_KEY, 'dark');
-      } else {
-        delete document.documentElement.dataset.theme;
-        localStorage.setItem(THEME_KEY, 'light');
-      }
-      setDark(next);
-    };
+function PrivateRoute({ children }: { children: React.ReactNode }) {
+  const { isAuthenticated, user, _hasHydrated } = useAuthStore()
+  if (!_hasHydrated) return <PageLoader />
+  if (!isAuthenticated) return <Navigate to="/login" replace />
+  if (user?.force_password_change === 1) return <PageLoader />
+  return children
+}
 
-    if (typeof document.startViewTransition === 'function') {
-      document.startViewTransition(apply);
-    } else {
-      document.documentElement.classList.add('theme-changing');
-      apply();
-      window.setTimeout(() => document.documentElement.classList.remove('theme-changing'), 380);
-    }
-  };
+function AdminRoute({ children }: { children: React.ReactNode }) {
+  const { user, _hasHydrated } = useAuthStore()
+  if (!_hasHydrated) return <PageLoader />
+  if (user?.force_password_change === 1) return <PageLoader />
+  return user?.role === 'admin' ? children : <Navigate to="/" replace />
+}
 
-  const checkBackend = async (info?: RuntimeInfo) => {
-    setChecking(true);
-    setHealthError(null);
-    try {
-      const resolved = info ?? runtime ?? (await getRuntimeInfo());
-      setRuntime(resolved);
-      const data = await fetchHealth(resolved.api_base_url);
-      setHealth(data);
-    } catch (err) {
-      setHealth(null);
-      setHealthError(err instanceof Error ? err.message : 'تعذّر الاتصال بالخادم');
-    } finally {
-      setChecking(false);
-    }
-  };
+function SettingsLoader() {
+  const { isAuthenticated, user } = useAuthStore()
+  const fetchSettings = useSettingsStore(s => s.fetchSettings)
+  useEffect(() => { 
+    if (isAuthenticated && user?.force_password_change !== 1) fetchSettings() 
+  }, [isAuthenticated, user?.force_password_change, fetchSettings])
+  return null
+}
+
+function SSELoader() {
+  const { isAuthenticated } = useAuthStore()
+  useInventorySSE(isAuthenticated)
+  return null
+}
+
+/**
+ * Global dialogs must not survive the session boundary. Otherwise a dialog
+ * opened on a protected page can leave a full-screen hit target over /login
+ * after logout, making the login fields appear to ignore mouse input.
+ */
+function SessionInteractionReset() {
+  const isAuthenticated = useAuthStore((state) => state.isAuthenticated)
 
   useEffect(() => {
-    void (async () => {
-      const info = await getRuntimeInfo();
-      setRuntime(info);
-      await checkBackend(info);
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (isAuthenticated) return
+
+    useConfirmStore.getState().reset()
+    const activeElement = document.activeElement
+    if (activeElement instanceof HTMLElement) activeElement.blur()
+  }, [isAuthenticated])
+
+  return null
+}
+
+function SessionHydrator() {
+  const { isAuthenticated, _hasHydrated, sessionRefreshRequired, refreshSession } = useAuthStore()
+
+  useEffect(() => {
+    if (!_hasHydrated || !isAuthenticated || !sessionRefreshRequired) return
+    void refreshSession()
+  }, [_hasHydrated, isAuthenticated, sessionRefreshRequired, refreshSession])
+
+  return null
+}
+
+function AppShell() {
+  const themeMode = useThemeStore((s) => s.mode)
+  const toastStyle = {
+    fontFamily: 'Tajawal, sans-serif',
+    fontSize: '0.9rem',
+    direction: 'rtl' as const,
+    ...(themeMode === 'dark'
+      ? { background: '#1f2937', color: '#f3f4f6', border: '1px solid #374151' }
+      : {}),
+  }
 
   return (
-    <div className="app-layout">
-      <header className="mobile-header">
-        <button
-          type="button"
-          className="mh-btn"
-          aria-label="فتح القائمة"
-          onClick={() => setSidebarOpen(true)}
-        >
-          <Menu size={22} />
-        </button>
-        <span className="mh-title">نظام نقاط البيع</span>
-        <button
-          type="button"
-          className="mh-btn"
-          aria-label="تبديل المظهر"
-          onClick={toggleTheme}
-        >
-          {dark ? <Sun size={19} /> : <Moon size={19} />}
-        </button>
-      </header>
+    <BrowserRouter>
+      <NetworkAccessManager />
+      <ForcePasswordChangeModal />
+      <ConfirmModal />
+      <Toaster position="top-center" toastOptions={{ style: toastStyle }} />
+      <ConflictResolutionDialog />
+      <SessionInteractionReset />
+      <SessionHydrator />
+      <SettingsLoader />
+      <SSELoader />
+      <Suspense fallback={<PageLoader />}>
+        <Routes>
+          <Route path="/login" element={<Login />} />
 
-      <div
-        className={`sidebar-overlay${sidebarOpen ? ' open' : ''}`}
-        onClick={() => setSidebarOpen(false)}
-      />
+          <Route path="/" element={
+            <PrivateRoute>
+              <Layout>
+                <POS />
+              </Layout>
+            </PrivateRoute>
+          } />
 
-      <aside className={`sidebar-wrap${sidebarOpen ? ' open' : ''}`}>
-        <div className="sidebar-panel">
-          <div className="sidebar-header">
-            <div
-              style={{
-                width: 36,
-                height: 36,
-                borderRadius: 10,
-                background: 'rgba(34, 197, 94, 0.14)',
-                color: '#22c55e',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-              }}
-            >
-              <ShoppingCart size={20} />
-            </div>
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <div style={{ color: '#fff', fontWeight: 700, fontSize: '0.95rem' }}>
-                POS Desktop
-              </div>
-              <div style={{ color: '#9ca3af', fontSize: '0.75rem' }}>
-                Rust + PostgreSQL
-              </div>
-            </div>
-            <button
-              type="button"
-              className="sidebar-icon-btn sidebar-close-btn"
-              style={{ display: 'none' }}
-              aria-label="إغلاق القائمة"
-              onClick={() => setSidebarOpen(false)}
-            >
-              <X size={18} />
-            </button>
-          </div>
+          <Route path="/products" element={
+            <PrivateRoute>
+              <AdminRoute>
+                <Layout><Products /></Layout>
+              </AdminRoute>
+            </PrivateRoute>
+          } />
 
-          <nav className="sidebar-nav">
-            <a href="#overview" className="sidebar-link sidebar-link--active">
-              <Activity size={18} />
-              <span>حالة النظام والتأسيس</span>
-            </a>
-            <a href="#identity" className="sidebar-link">
-              <Palette size={18} />
-              <span>الهوية البصرية</span>
-            </a>
-            <a href="#roadmap" className="sidebar-link">
-              <Layers size={18} />
-              <span>خطة المراحل الـ 10</span>
-            </a>
-          </nav>
+          <Route path="/suppliers" element={
+            <PrivateRoute>
+              <AdminRoute>
+                <Layout><Suppliers /></Layout>
+              </AdminRoute>
+            </PrivateRoute>
+          } />
 
-          <div
-            className="sidebar-footer"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '0.5rem',
-            }}
-          >
-            <div>
-              <div style={{ color: '#e5e7eb', fontSize: '0.78rem', fontWeight: 600 }}>
-                الإصدار {runtime?.version ?? '0.1.0-alpha.6'}
-              </div>
-              <div style={{ color: '#22c55e', fontSize: '0.72rem' }}>
-                القناة: {runtime?.channel ?? 'alpha'}
-              </div>
-            </div>
-            <button
-              type="button"
-              className="sidebar-icon-btn"
-              aria-label="تبديل المظهر"
-              onClick={toggleTheme}
-              title={dark ? 'الوضع الفاتح' : 'الوضع الداكن'}
-            >
-              {dark ? <Sun size={18} /> : <Moon size={18} />}
-            </button>
-          </div>
-        </div>
-      </aside>
+          <Route path="/reports" element={
+            <PrivateRoute>
+              <AdminRoute>
+                <Layout><Reports /></Layout>
+              </AdminRoute>
+            </PrivateRoute>
+          } />
 
-      <main className="main-content" id="overview">
-        <div className="page-header">
-          <div>
-            <h2>تأسيس POS Desktop — Rust + Tauri 2 + PostgreSQL</h2>
-            <p style={{ color: 'var(--text-muted)', fontSize: '0.88rem' }}>
-              المرحلة 6 من 10 — العملاء والموردون والمشتريات والمصروفات والتقارير و PDF
-            </p>
-          </div>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => void checkBackend()}
-            disabled={checking}
-          >
-            <RefreshCw size={16} />
-            <span>{checking ? 'جاري الفحص...' : 'فحص الخادم'}</span>
-          </button>
-        </div>
+          <Route path="/expenses" element={
+            <PrivateRoute>
+              <AdminRoute>
+                <Layout><Expenses /></Layout>
+              </AdminRoute>
+            </PrivateRoute>
+          } />
 
-        <section className="stats-grid">
-          <div className="stat-card">
-            <span className="stat-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Server size={15} /> محرك الواجهة الخلفية
-            </span>
-            <span className="stat-value" style={{ fontSize: '1.25rem' }}>
-              Rust / Axum
-            </span>
-            <span className={`badge ${health ? 'badge-green' : 'badge-yellow'}`}>
-              {health ? 'متصل — يعمل بنجاح' : healthError ? 'غير متصل حالياً' : 'جاري الفحص'}
-            </span>
-          </div>
+          <Route path="/users" element={
+            <PrivateRoute>
+              <AdminRoute>
+                <Layout><Users /></Layout>
+              </AdminRoute>
+            </PrivateRoute>
+          } />
 
-          <div className="stat-card">
-            <span className="stat-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Database size={15} /> قاعدة البيانات
-            </span>
-            <span className="stat-value" style={{ fontSize: '1.25rem' }}>
-              PostgreSQL
-            </span>
-            <span className={`badge ${health?.db_connected ? 'badge-green' : 'badge-blue'}`}>
-              {health?.db_connected ? 'متصلة' : 'مخطط جاهز — pos-db'}
-            </span>
-          </div>
+          <Route path="/sales" element={
+            <PrivateRoute>
+              <Layout><Sales /></Layout>
+            </PrivateRoute>
+          } />
 
-          <div className="stat-card">
-            <span className="stat-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <ShieldCheck size={15} /> بيئة التشغيل
-            </span>
-            <span className="stat-value" style={{ fontSize: '1.25rem' }}>
-              {isTauriRuntime() ? 'Tauri 2 Desktop' : 'Web Preview'}
-            </span>
-            <span className="badge badge-green">
-              الإصدار {runtime?.version ?? '0.1.0-alpha.5'}
-            </span>
-          </div>
+          <Route path="/settings" element={
+            <PrivateRoute>
+              <AdminRoute>
+                <Layout><Settings /></Layout>
+              </AdminRoute>
+            </PrivateRoute>
+          } />
 
-          <div className="stat-card">
-            <span className="stat-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <CheckCircle2 size={15} /> حالة المرحلة 6
-            </span>
-            <span className="stat-value" style={{ fontSize: '1.25rem' }}>
-              Alpha 6
-            </span>
-            <span className="badge badge-green">التقارير و PDF جاهز</span>
-          </div>
-        </section>
+          <Route path="/customers" element={
+            <PrivateRoute>
+              <Layout><Customers /></Layout>
+            </PrivateRoute>
+          } />
 
-        <section className="card" id="identity" style={{ padding: '1.25rem', marginBottom: '1.25rem' }}>
-          <h3 style={{ fontSize: '1.05rem', fontWeight: 700, marginBottom: '0.75rem' }}>
-            ألوان الهوية البصرية المستخرجة (المرجع: docs/VISUAL_IDENTITY.md)
-          </h3>
-          <div className="cards-grid">
-            {[
-              { name: 'Primary', hex: '#22c55e', label: 'الأخضر الأساسي' },
-              { name: 'Sidebar', hex: '#1a1d2e', label: 'الشريط الجانبي' },
-              { name: 'Secondary', hex: '#3b82f6', label: 'الأزرق الثانوي' },
-              { name: 'Danger', hex: '#ef4444', label: 'أحمر التنبيه' },
-              { name: 'Warning', hex: '#f59e0b', label: 'أصفر التحذير' },
-            ].map((swatch) => (
-              <div
-                key={swatch.name}
-                style={{
-                  border: '1px solid var(--border)',
-                  borderRadius: 'var(--radius)',
-                  padding: '0.75rem',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '0.65rem',
-                }}
-              >
-                <span
-                  style={{
-                    width: 28,
-                    height: 28,
-                    borderRadius: 6,
-                    background: swatch.hex,
-                    flexShrink: 0,
-                    border: '1px solid var(--border)',
-                  }}
-                />
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 600, fontSize: '0.85rem' }}>{swatch.label}</div>
-                  <div
-                    style={{
-                      color: 'var(--text-muted)',
-                      fontSize: '0.75rem',
-                      direction: 'ltr',
-                      textAlign: 'right',
-                    }}
-                  >
-                    {swatch.hex}
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
+          <Route path="/branches" element={
+            <PrivateRoute>
+              <AdminRoute>
+                <Layout><Branches /></Layout>
+              </AdminRoute>
+            </PrivateRoute>
+          } />
 
-        <section className="card" id="roadmap" style={{ padding: '1.25rem' }}>
-          <h3 style={{ fontSize: '1.05rem', fontWeight: 700, marginBottom: '0.75rem' }}>
-            خارطة مراحل التحول (Alpha → Beta → Stable)
-          </h3>
-          <div className="table-wrapper">
-            <table>
-              <thead>
-                <tr>
-                  <th>المرحلة</th>
-                  <th>الإصدار</th>
-                  <th>الوصف</th>
-                  <th>الحالة</th>
-                </tr>
-              </thead>
-              <tbody>
-                {PHASES.map((item) => (
-                  <tr key={item.phase}>
-                    <td>المرحلة {item.phase}</td>
-                    <td style={{ direction: 'ltr', textAlign: 'right' }}>
-                      <code>{item.version}</code>
-                    </td>
-                    <td>{item.title}</td>
-                    <td>
-                      {item.status === 'done' && (
-                        <span className="badge badge-green">المرحلة الحالية</span>
-                      )}
-                      {item.status === 'next' && (
-                        <span className="badge badge-blue">الخطوة القادمة</span>
-                      )}
-                      {item.status === 'planned' && (
-                        <span className="badge badge-gray">مخطط لها</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </main>
-    </div>
-  );
+          <Route path="/inventory" element={
+            <PrivateRoute>
+              <AdminRoute>
+                <Layout><Inventory /></Layout>
+              </AdminRoute>
+            </PrivateRoute>
+          } />
+
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </Suspense>
+    </BrowserRouter>
+  )
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AppShell />
+    </ErrorBoundary>
+  )
 }

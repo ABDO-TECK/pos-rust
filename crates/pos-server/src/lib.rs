@@ -7,6 +7,8 @@ pub mod state;
 use std::net::SocketAddr;
 
 use axum::extract::State;
+use axum::http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::{HeaderName, Method};
 use axum::middleware as axum_middleware;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -15,7 +17,7 @@ use serde::Serialize;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tower_http::compression::CompressionLayer;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::trace::TraceLayer;
 
 pub use error::ApiError;
@@ -62,7 +64,7 @@ async fn system_info_handler() -> Json<ApiResponse<SystemInfoData>> {
     let data = SystemInfoData {
         engine: "rust-axum",
         database: "postgresql",
-        phase: 6,
+        phase: 7,
         version: APP_VERSION,
         channel: detect_channel(APP_VERSION).as_str(),
     };
@@ -70,8 +72,28 @@ async fn system_info_handler() -> Json<ApiResponse<SystemInfoData>> {
     Json(ApiResponse::success("system info", data))
 }
 
-/// Builds the Axum router with security middleware and Phases 1-6 routes.
+/// Builds the Axum router with security middleware and Phases 1-7 routes.
 pub fn build_router(state: AppState) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::mirror_request())
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            CONTENT_TYPE,
+            AUTHORIZATION,
+            ACCEPT,
+            CACHE_CONTROL,
+            HeaderName::from_static("x-xsrf-token"),
+            HeaderName::from_static("x-pos-delta-handoff"),
+        ])
+        .allow_credentials(true);
+
     Router::new()
         // Health & metadata
         .route("/api/health", get(health_handler))
@@ -305,7 +327,7 @@ pub fn build_router(state: AppState) -> Router {
             middleware::headers::headers_middleware,
         ))
         .layer(CompressionLayer::new())
-        .layer(CorsLayer::permissive())
+        .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -393,6 +415,38 @@ mod tests {
         let payload: serde_json::Value = serde_json::from_slice(&bytes).expect("valid json");
 
         assert_eq!(payload["data"]["engine"], "rust-axum");
-        assert_eq!(payload["data"]["phase"], 6);
+        assert_eq!(payload["data"]["phase"], 7);
+    }
+
+    #[tokio::test]
+    async fn cors_mirrors_origin_with_credentials() {
+        let app = build_router(AppState::default());
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/health")
+                    .header(axum::http::header::ORIGIN, "http://tauri.localhost")
+                    .body(Body::empty())
+                    .expect("build request"),
+            )
+            .await
+            .expect("router response");
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("http://tauri.localhost")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::ACCESS_CONTROL_ALLOW_CREDENTIALS)
+                .and_then(|v| v.to_str().ok()),
+            Some("true")
+        );
     }
 }

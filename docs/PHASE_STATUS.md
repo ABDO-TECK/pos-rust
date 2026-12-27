@@ -1,31 +1,32 @@
 # حالة تقدم مراحل التحول (Phase Status)
 
 - **المستودع العام على GitHub:** https://github.com/ABDO-TECK/pos-rust
-- **الإصدار المنشور حالياً:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-alpha.6
+- **الإصدار المنشور حالياً:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-alpha.7
 - **المسار المحلي:** `c:\xampp\htdocs\pos-rust`
 - **القناة الحالية:** `alpha`
-- **الإصدار الحالي:** `0.1.0-alpha.6`
-- **المرحلة المكتملة:** المرحلة 6 من 10 — العملاء والموردون والمشتريات المجمّعة وكشوف الحسابات والمصروفات والتقارير الخمسة وملفات PDF العربية وتشخيصات الصحة وسجلات الأخطاء
+- **الإصدار الحالي:** `0.1.0-alpha.7`
+- **المرحلة المكتملة:** المرحلة 7 من 10 — واجهة React الكاملة (12 صفحة) مع الهوية البصرية المستخرجة والعمل دون إنترنت والطباعة والباركود المحلي
 
 ---
 
 ## سجل المراحل
 
-### المرحلة 6 — `v0.1.0-alpha.6` (الحالية)
+### المرحلة 7 — `v0.1.0-alpha.7` (الحالية)
 - **الحالة:** ✅ تم الإعداد المحلي — قيد التحقق والنشر على GitHub Actions
 - **ما تم تنفيذه:**
-  - رفع الإصدار إلى `0.1.0-alpha.6` عبر جميع الملفات الخمسة وتضمين خط `XB-Riyaz.ttf` ومكتبة `krilla 0.8`.
-  - إضافة محرك توليد كشوف الحسابات PDF العربية (RTL) داخل Rust (`crates/pos-server/src/pdf.rs`) مع دعم الصفحات المتعددة والبطاقات الملخصة.
-  - إضافة `LogStore` داخل الذاكرة في `state.rs` (بحد أقصى 500 سجل مع تنقيح الأسرار من الروابط).
-  - تنفيذ مسارات العملاء (`routes/customers.rs`) والموردين (`routes/suppliers.rs`) بكشوف حسابات CTE محدودة بآخر 500 حركة والرصيد الافتتاحي وتوليد PDF.
-  - تنفيذ مسارات المشتريات الفردية والمجمّعة (`routes/purchases.rs`) مع `replace_invoice_id` وتحديث المخزون والتكلفة وكشف حساب المورد وعكس الحذف.
-  - تنفيذ مسارات المصروفات وفئاتها (`routes/expenses.rs`) والتقارير الخمسة (`routes/reports.rs`: `daily`, `monthly`, `products`, `summary`, `profit`).
-  - تنفيذ مسارات تشخيص الصحة والمقاييس والاستعلامات البطيئة ومعلومات الشبكة وسجلات العميل والأخطاء (`routes/diagnostics.rs`).
-  - إضافة اختبارات تكامل شاملة ضد PostgreSQL 16 في `crates/pos-server/tests/api_phase6.rs`.
-- **أين توقفنا:**
-  - جاهزية المرحلة 6 (`v0.1.0-alpha.6`) ومزامنتها مع GitHub Actions.
-- **الخطوة القادمة (المرحلة 7 — `v0.1.0-alpha.7`):**
-  - دمج واجهة React الـ 12 صفحة كاملة بنفس الهوية البصرية المستخرجة مع دعم العمل دون إنترنت (IndexedDB + Sync + Conflict Resolution) و SSE و ZXing والطباعة الحرارية وملصقات الباركود المحلية.
+  - رفع الإصدار إلى `0.1.0-alpha.7` عبر جميع الملفات الخمسة.
+  - تحديث `CorsLayer` في `crates/pos-server/src/lib.rs` ليعكس `Origin` مع `allow_credentials(true)` لدعم Tauri 2 WebView وتحديث `phase: 7` وإضافة اختبار `cors_mirrors_origin_with_credentials`.
+  - تحديث CSP في `src-tauri/tauri.conf.json` و`frontend/index.html` لدعم اتصالات WebSocket المحلية لـ QZ Tray.
+  - نقل كامل تطبيق React (12 صفحة تشمل `/inventory` و`/branches`) مع الحفاظ التام على ملفات CSS المستخرجة في `frontend/src/styles/*`.
+  - تحديث `frontend/src/runtime/bridge.ts` و`main.tsx` لتوفير جسر Tauri 2/Web وتخطي تسجيل Service Worker داخل تطبيق سطح المكتب.
+  - استبدال تحميل `JsBarcode` من CDN في `barcodeLabelBuilder.ts` بحزمة `jsbarcode` المحلية مع توليد SVG مباشر بدون نصوص برمجية مضمنة.
+  - إصلاح الجلب المكرر في `Inventory.tsx` وإضافة روابط `/inventory` و`/branches` في القائمة الجانبية `Sidebar.tsx` وتحديث `SystemHealth.tsx` و`LogViewer.tsx` لبيانات Rust Axum + PostgreSQL.
+- **الخطوة القادمة (المرحلة 8 — `v0.1.0-alpha.8`):**
+  - إكمال غلاف سطح المكتب Tauri 2: تشغيل PostgreSQL محمول ومدمج على Windows، شاشات Splash وRecovery، خدمة LAN HTTPS (`rustls`/`rcgen`) وجدار الحماية وQR، الطباعة الصامتة، النسخ الاحتياطي والاستعادة (`pg_dump`/`pg_restore`)، إعادة ضبط المصنع، المحدّث الموقّع وDocker.
+
+### المرحلة 6 — `v0.1.0-alpha.6` (مكتملة)
+- **الحالة:** ✅ مكتملة ومتزامنة ومُتحقّق منها على GitHub Actions
+- **الإصدار:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-alpha.6
 
 ### المرحلة 5 — `v0.1.0-alpha.5` (مكتملة)
 - **الحالة:** ✅ مكتملة ومتزامنة ومُتحقّق منها على GitHub Actions
