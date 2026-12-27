@@ -1,0 +1,275 @@
+use std::str::FromStr;
+
+use axum::extract::{Path, Query, State};
+use axum::Json;
+use pos_core::permissions::{PERM_INVENTORY_ADJUST, PERM_INVENTORY_VIEW};
+use pos_core::{ApiResponse, AppError};
+use pos_db::log_audit_in_tx;
+use rust_decimal::prelude::ToPrimitive;
+use rust_decimal::Decimal;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::error::ApiError;
+use crate::middleware::auth::{require_pool, AuthContext};
+use crate::routes::products::{
+    enrich_products, fetch_enriched_product, ListProductsQuery, ProductRecord, ProductRow,
+};
+use crate::state::AppState;
+
+#[derive(Debug, Deserialize)]
+pub struct LowStockQuery {
+    pub page: Option<i64>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AdjustInventoryPayload {
+    pub quantity: Option<Value>,
+}
+
+fn parse_quantity(val: Option<&Value>) -> Result<Decimal, ApiError> {
+    let raw = match val {
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::String(s)) => s.trim().to_string(),
+        _ => {
+            return Err(ApiError::validation(
+                "الكمية مطلوبة",
+                json!({ "quantity": ["Quantity is required"] }),
+            ))
+        }
+    };
+    let parsed = Decimal::from_str(&raw).map_err(|_| {
+        ApiError::validation(
+            "الكمية غير صالحة",
+            json!({ "quantity": ["Invalid numeric quantity"] }),
+        )
+    })?;
+    if parsed < Decimal::ZERO {
+        return Err(ApiError::bad_request("الكمية لا يمكن أن تكون سالبة"));
+    }
+    Ok(parsed)
+}
+
+pub async fn index(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Query(query): Query<ListProductsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_permission(&state, PERM_INVENTORY_VIEW).await?;
+    let pool = require_pool(&state)?;
+
+    let page = query.page.unwrap_or(1).clamp(1, 1000);
+    let per_page = query.limit.unwrap_or(50).clamp(1, 100);
+    let offset = (page - 1) * per_page;
+    let search = query
+        .search
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let search_like = search.as_ref().map(|s| format!("%{s}%"));
+
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)
+         FROM products p
+         WHERE p.branch_id = $1
+           AND p.deleted_at IS NULL
+           AND p.parent_product_id IS NULL
+           AND ($2::bigint IS NULL OR p.category_id = $2)
+           AND ($3::text IS NULL OR p.name ILIKE $4 OR p.barcode ILIKE $4)",
+    )
+    .bind(auth.user.branch_id)
+    .bind(query.category_id)
+    .bind(&search)
+    .bind(&search_like)
+    .fetch_one(pool)
+    .await
+    .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
+
+    let rows: Vec<ProductRow> = sqlx::query_as(
+        "SELECT p.id, p.name, p.barcode, p.box_barcode, p.price, p.cost, p.quantity,
+                p.is_weighable, p.sell_by_weight, p.unit_type, p.low_stock_threshold,
+                p.units_per_box, p.category_id, c.name AS category_name,
+                p.parent_product_id, p.size_name, p.branch_id,
+                p.created_at, p.updated_at, p.deleted_at
+         FROM products p
+         LEFT JOIN categories c ON c.id = p.category_id
+         WHERE p.branch_id = $1
+           AND p.deleted_at IS NULL
+           AND p.parent_product_id IS NULL
+           AND ($2::bigint IS NULL OR p.category_id = $2)
+           AND ($3::text IS NULL OR p.name ILIKE $4 OR p.barcode ILIKE $4)
+         ORDER BY p.id DESC
+         LIMIT $5 OFFSET $6",
+    )
+    .bind(auth.user.branch_id)
+    .bind(query.category_id)
+    .bind(&search)
+    .bind(&search_like)
+    .bind(per_page)
+    .bind(offset)
+    .fetch_all(pool)
+    .await
+    .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
+
+    let data = enrich_products(pool, rows, auth.user.branch_id).await?;
+    let last_page = if total == 0 {
+        1
+    } else {
+        (total + per_page - 1) / per_page
+    };
+
+    Ok(Json(json!({
+        "status": "success",
+        "message": "success",
+        "data": data,
+        "pagination": {
+            "page": page,
+            "per_page": per_page,
+            "total": total,
+            "last_page": last_page,
+        }
+    })))
+}
+
+pub async fn low_stock(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Query(query): Query<LowStockQuery>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_permission(&state, PERM_INVENTORY_VIEW).await?;
+    let pool = require_pool(&state)?;
+
+    let page = query.page.unwrap_or(1).clamp(1, 1000);
+    let per_page = query.limit.unwrap_or(50).clamp(1, 100);
+    let offset = (page - 1) * per_page;
+
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)
+         FROM products
+         WHERE branch_id = $1
+           AND deleted_at IS NULL
+           AND quantity <= low_stock_threshold",
+    )
+    .bind(auth.user.branch_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
+
+    let rows: Vec<ProductRow> = sqlx::query_as(
+        "SELECT p.id, p.name, p.barcode, p.box_barcode, p.price, p.cost, p.quantity,
+                p.is_weighable, p.sell_by_weight, p.unit_type, p.low_stock_threshold,
+                p.units_per_box, p.category_id, c.name AS category_name,
+                p.parent_product_id, p.size_name, p.branch_id,
+                p.created_at, p.updated_at, p.deleted_at
+         FROM products p
+         LEFT JOIN categories c ON c.id = p.category_id
+         WHERE p.branch_id = $1
+           AND p.deleted_at IS NULL
+           AND p.quantity <= p.low_stock_threshold
+         ORDER BY p.quantity ASC, p.id ASC
+         LIMIT $2 OFFSET $3",
+    )
+    .bind(auth.user.branch_id)
+    .bind(per_page)
+    .bind(offset)
+    .fetch_all(pool)
+    .await
+    .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
+
+    let data = enrich_products(pool, rows, auth.user.branch_id).await?;
+    let last_page = if total == 0 {
+        1
+    } else {
+        (total + per_page - 1) / per_page
+    };
+
+    Ok(Json(json!({
+        "status": "success",
+        "message": "success",
+        "data": data,
+        "pagination": {
+            "page": page,
+            "per_page": per_page,
+            "total": total,
+            "last_page": last_page,
+        }
+    })))
+}
+
+pub async fn adjust(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<i64>,
+    Json(payload): Json<AdjustInventoryPayload>,
+) -> Result<Json<ApiResponse<ProductRecord>>, ApiError> {
+    auth.require_permission(&state, PERM_INVENTORY_ADJUST)
+        .await?;
+    let new_qty = parse_quantity(payload.quantity.as_ref())?;
+    let pool = require_pool(&state)?;
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
+
+    let locked: Option<(Decimal, String)> = sqlx::query_as(
+        "SELECT quantity, name
+         FROM products
+         WHERE id = $1 AND branch_id = $2 AND deleted_at IS NULL
+         FOR UPDATE",
+    )
+    .bind(id)
+    .bind(auth.user.branch_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
+
+    let Some((old_qty, product_name)) = locked else {
+        return Err(ApiError::not_found("المنتج غير موجود"));
+    };
+
+    let delta = new_qty - old_qty;
+
+    sqlx::query("UPDATE products SET quantity = $1 WHERE id = $2 AND branch_id = $3")
+        .bind(new_qty)
+        .bind(id)
+        .bind(auth.user.branch_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
+
+    // Triggers PostgreSQL pg_notify('pos_inventory_events', ...) for live SSE clients
+    sqlx::query(
+        "INSERT INTO inventory_events (product_id, action, quantity, delta, branch_id)
+         VALUES ($1, 'adjust', $2, $3, $4)",
+    )
+    .bind(id)
+    .bind(new_qty)
+    .bind(delta)
+    .bind(auth.user.branch_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
+
+    log_audit_in_tx(
+        &mut tx,
+        Some(auth.user.id),
+        "adjust_inventory",
+        "product",
+        Some(id),
+        Some(json!({ "name": product_name, "quantity": old_qty.to_f64() })),
+        Some(json!({ "quantity": new_qty.to_f64(), "delta": delta.to_f64() })),
+        Some(auth.client_ip()),
+    )
+    .await?;
+
+    tx.commit()
+        .await
+        .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
+
+    let updated = fetch_enriched_product(pool, id, auth.user.branch_id)
+        .await?
+        .ok_or_else(|| ApiError::internal("Failed to reload product"))?;
+
+    Ok(Json(ApiResponse::success("Inventory adjusted", updated)))
+}

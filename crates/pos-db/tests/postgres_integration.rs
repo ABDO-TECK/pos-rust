@@ -19,6 +19,11 @@ async fn migrations_seeds_triggers_branch_isolation_and_admin_lifecycle() {
     };
     let _guard = db_test_guard().await;
     let pool = connect_pool(&cfg).await.expect("connect to postgres");
+    let mut lock_conn = pool.acquire().await.expect("acquire test lock conn");
+    sqlx::query("SELECT pg_advisory_lock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await
+        .expect("acquire cross-process test lock");
 
     // 1. Migrations and seeds must be idempotent
     run_migrations(&pool).await.expect("first migration run");

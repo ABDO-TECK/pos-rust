@@ -1,5 +1,10 @@
 pub mod audit_logs;
 pub mod auth;
 pub mod branches;
+pub mod catalog_sync;
+pub mod categories;
+pub mod inventory;
+pub mod products;
 pub mod settings;
+pub mod sse;
 pub mod users;

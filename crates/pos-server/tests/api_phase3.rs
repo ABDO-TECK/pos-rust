@@ -81,6 +81,11 @@ async fn phase3_auth_csrf_rotation_rbac_and_admin_endpoints() {
     };
     let _guard = api_test_guard().await;
     let pool = connect_pool(&cfg).await.expect("connect postgres");
+    let mut lock_conn = pool.acquire().await.expect("acquire test lock conn");
+    sqlx::query("SELECT pg_advisory_lock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await
+        .expect("acquire cross-process test lock");
     run_migrations(&pool).await.expect("migrate");
     seed_defaults(&pool).await.expect("seed");
 

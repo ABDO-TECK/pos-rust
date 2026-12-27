@@ -61,7 +61,7 @@ async fn system_info_handler() -> Json<ApiResponse<SystemInfoData>> {
     let data = SystemInfoData {
         engine: "rust-axum",
         database: "postgresql",
-        phase: 3,
+        phase: 4,
         version: APP_VERSION,
         channel: detect_channel(APP_VERSION).as_str(),
     };
@@ -69,7 +69,7 @@ async fn system_info_handler() -> Json<ApiResponse<SystemInfoData>> {
     Json(ApiResponse::success("system info", data))
 }
 
-/// Builds the Axum router with security middleware, auth, RBAC, and Phase 3 admin modules.
+/// Builds the Axum router with security middleware and Phases 1-4 routes.
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         // Health & metadata
@@ -113,6 +113,47 @@ pub fn build_router(state: AppState) -> Router {
         )
         // Audit Logs
         .route("/api/v1/admin/audit-logs", get(routes::audit_logs::index))
+        // Categories
+        .route(
+            "/api/v1/categories",
+            get(routes::categories::index).post(routes::categories::store),
+        )
+        .route(
+            "/api/v1/categories/{id}",
+            put(routes::categories::update).delete(routes::categories::destroy),
+        )
+        // Products & Catalog Sync
+        .route(
+            "/api/v1/products",
+            get(routes::products::index).post(routes::products::store),
+        )
+        .route(
+            "/api/v1/products/sync",
+            get(routes::catalog_sync::sync_catalog),
+        )
+        .route(
+            "/api/v1/products/barcode",
+            get(routes::products::find_by_barcode),
+        )
+        .route(
+            "/api/v1/products/{id}",
+            get(routes::products::show)
+                .put(routes::products::update)
+                .delete(routes::products::destroy),
+        )
+        .route(
+            "/api/v1/products/{id}/price-history",
+            get(routes::products::price_history),
+        )
+        // Inventory & Real-time SSE
+        .route("/api/v1/inventory", get(routes::inventory::index))
+        .route(
+            "/api/v1/inventory/low-stock",
+            get(routes::inventory::low_stock),
+        )
+        .route("/api/v1/inventory/{id}", put(routes::inventory::adjust))
+        .route("/api/sse/inventory", get(routes::sse::inventory))
+        .route("/api/v1/sse/inventory", get(routes::sse::inventory))
         .layer(axum_middleware::from_fn_with_state(
             state.clone(),
             middleware::csrf::csrf_middleware,
@@ -209,6 +250,6 @@ mod tests {
         let payload: serde_json::Value = serde_json::from_slice(&bytes).expect("valid json");
 
         assert_eq!(payload["data"]["engine"], "rust-axum");
-        assert_eq!(payload["data"]["phase"], 3);
+        assert_eq!(payload["data"]["phase"], 4);
     }
 }
