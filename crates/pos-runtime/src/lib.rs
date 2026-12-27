@@ -73,9 +73,7 @@ impl RuntimePaths {
         let (config_root, data_root) = {
             let base = std::env::var_os("XDG_DATA_HOME")
                 .map(PathBuf::from)
-                .or_else(|| {
-                    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))
-                })
+                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
                 .unwrap_or_else(|| PathBuf::from("."));
             let cfg = std::env::var_os("XDG_CONFIG_HOME")
                 .map(PathBuf::from)

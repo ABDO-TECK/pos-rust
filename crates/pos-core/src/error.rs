@@ -93,8 +93,14 @@ mod tests {
 
     #[test]
     fn error_codes_match_contract() {
-        assert_eq!(ErrorCode::ValidationFailed.as_str(), "ERR_VALIDATION_FAILED");
-        assert_eq!(ErrorCode::IdempotencyConflict.as_str(), "ERR_IDEMPOTENCY_CONFLICT");
+        assert_eq!(
+            ErrorCode::ValidationFailed.as_str(),
+            "ERR_VALIDATION_FAILED"
+        );
+        assert_eq!(
+            ErrorCode::IdempotencyConflict.as_str(),
+            "ERR_IDEMPOTENCY_CONFLICT"
+        );
         assert_eq!(AppError::NotFound("item".into()).http_status(), 404);
     }
 }

@@ -17,8 +17,17 @@ mod tests {
         let b = Decimal::from_str("10.004").expect("valid decimal");
         let c = Decimal::from_str("-1.235").expect("valid decimal");
 
-        assert_eq!(round_currency(a), Decimal::from_str("10.01").expect("valid decimal"));
-        assert_eq!(round_currency(b), Decimal::from_str("10.00").expect("valid decimal"));
-        assert_eq!(round_currency(c), Decimal::from_str("-1.24").expect("valid decimal"));
+        assert_eq!(
+            round_currency(a),
+            Decimal::from_str("10.01").expect("valid decimal")
+        );
+        assert_eq!(
+            round_currency(b),
+            Decimal::from_str("10.00").expect("valid decimal")
+        );
+        assert_eq!(
+            round_currency(c),
+            Decimal::from_str("-1.24").expect("valid decimal")
+        );
     }
 }

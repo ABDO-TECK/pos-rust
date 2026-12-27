@@ -26,7 +26,11 @@ impl<T> ApiResponse<T> {
         }
     }
 
-    pub fn error(message: impl Into<String>, code: ErrorCode, errors: Option<serde_json::Value>) -> Self {
+    pub fn error(
+        message: impl Into<String>,
+        code: ErrorCode,
+        errors: Option<serde_json::Value>,
+    ) -> Self {
         Self {
             status: "error".to_string(),
             message: message.into(),
