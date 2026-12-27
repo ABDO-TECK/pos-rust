@@ -15,6 +15,7 @@ cookie.workspace = true
 futures-core.workspace = true
 hex.workspace = true
 hmac.workspace = true
+krilla.workspace = true
 pos-core.workspace = true
 pos-db.workspace = true
 rand.workspace = true

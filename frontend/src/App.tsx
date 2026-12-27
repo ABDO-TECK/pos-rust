@@ -37,8 +37,8 @@ const PHASES: PhaseCardItem[] = [
   { phase: 3, version: 'v0.1.0-alpha.3', title: 'خادم Axum والأمان و RBAC', status: 'done' },
   { phase: 4, version: 'v0.1.0-alpha.4', title: 'المنتجات والأقسام والمزامنة و SSE', status: 'done' },
   { phase: 5, version: 'v0.1.0-alpha.5', title: 'محرك المبيعات والولاء والمهام الخلفية', status: 'done' },
-  { phase: 6, version: 'v0.1.0-alpha.6', title: 'العملاء والموردون والتقارير و PDF', status: 'next' },
-  { phase: 7, version: 'v0.1.0-alpha.7', title: 'دمج واجهة React الـ 12 صفحة كاملة', status: 'planned' },
+  { phase: 6, version: 'v0.1.0-alpha.6', title: 'العملاء والموردون والتقارير و PDF', status: 'done' },
+  { phase: 7, version: 'v0.1.0-alpha.7', title: 'دمج واجهة React الـ 12 صفحة كاملة', status: 'next' },
   { phase: 8, version: 'v0.1.0-alpha.8', title: 'Tauri 2 + PostgreSQL المحمول + LAN', status: 'planned' },
   { phase: 9, version: 'v0.1.0-beta.x', title: 'اختبار شامل E2E ومميزات جديدة', status: 'planned' },
   { phase: 10, version: 'v1.0.0', title: 'المراجعة الأمنية والإصدار المستقر', status: 'planned' },
@@ -191,7 +191,7 @@ export default function App() {
           >
             <div>
               <div style={{ color: '#e5e7eb', fontSize: '0.78rem', fontWeight: 600 }}>
-                الإصدار {runtime?.version ?? '0.1.0-alpha.5'}
+                الإصدار {runtime?.version ?? '0.1.0-alpha.6'}
               </div>
               <div style={{ color: '#22c55e', fontSize: '0.72rem' }}>
                 القناة: {runtime?.channel ?? 'alpha'}
@@ -215,7 +215,7 @@ export default function App() {
           <div>
             <h2>تأسيس POS Desktop — Rust + Tauri 2 + PostgreSQL</h2>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.88rem' }}>
-              المرحلة 5 من 10 — محرك المبيعات والولاء وطابور المهام الخلفية
+              المرحلة 6 من 10 — العملاء والموردون والمشتريات والمصروفات والتقارير و PDF
             </p>
           </div>
           <button
@@ -268,12 +268,12 @@ export default function App() {
 
           <div className="stat-card">
             <span className="stat-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <CheckCircle2 size={15} /> حالة المرحلة 5
+              <CheckCircle2 size={15} /> حالة المرحلة 6
             </span>
             <span className="stat-value" style={{ fontSize: '1.25rem' }}>
-              Alpha 5
+              Alpha 6
             </span>
-            <span className="badge badge-green">المبيعات والولاء جاهز</span>
+            <span className="badge badge-green">التقارير و PDF جاهز</span>
           </div>
         </section>
 

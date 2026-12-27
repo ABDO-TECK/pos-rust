@@ -1,12 +1,16 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use pos_db::{generate_random_hex, PgPool};
+use serde::Serialize;
+use serde_json::Value;
 
 use crate::middleware::rate_limit::RateLimiter;
 
 const PERM_CACHE_TTL: Duration = Duration::from_secs(300);
+const LOG_STORE_CAPACITY: usize = 500;
 
 /// Server security and session configuration.
 #[derive(Debug, Clone)]
@@ -93,6 +97,96 @@ impl PermissionCache {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct StoredLogEntry {
+    pub id: u64,
+    pub source: String,
+    pub level: String,
+    pub message: String,
+    pub context: Value,
+    pub timestamp: DateTime<Utc>,
+}
+
+#[derive(Debug, Default)]
+struct LogStoreInner {
+    next_id: u64,
+    entries: VecDeque<StoredLogEntry>,
+}
+
+/// Bounded in-memory ring buffer storing recent client & server logs.
+#[derive(Debug, Clone, Default)]
+pub struct LogStore {
+    inner: Arc<RwLock<LogStoreInner>>,
+}
+
+impl LogStore {
+    pub fn push(&self, source: &str, level: &str, message: &str, context: Value) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.next_id += 1;
+            let entry = StoredLogEntry {
+                id: guard.next_id,
+                source: source.to_string(),
+                level: level.to_string(),
+                message: message.to_string(),
+                context,
+                timestamp: Utc::now(),
+            };
+            guard.entries.push_back(entry);
+            while guard.entries.len() > LOG_STORE_CAPACITY {
+                guard.entries.pop_front();
+            }
+        }
+    }
+
+    pub fn query(
+        &self,
+        level_filter: Option<&str>,
+        limit: usize,
+        cursor: Option<u64>,
+        include_all_sources: bool,
+    ) -> (Vec<StoredLogEntry>, Option<u64>, bool) {
+        let Ok(guard) = self.inner.read() else {
+            return (Vec::new(), None, false);
+        };
+        let clamped_limit = limit.clamp(1, 200);
+        let filtered: Vec<StoredLogEntry> = guard
+            .entries
+            .iter()
+            .rev()
+            .filter(|entry| {
+                if !include_all_sources && entry.source != "client" {
+                    return false;
+                }
+                if let Some(lvl) = level_filter {
+                    if entry.level != lvl {
+                        return false;
+                    }
+                }
+                if let Some(cur) = cursor {
+                    if entry.id >= cur {
+                        return false;
+                    }
+                }
+                true
+            })
+            .take(clamped_limit + 1)
+            .cloned()
+            .collect();
+
+        let has_more = filtered.len() > clamped_limit;
+        let mut items = filtered;
+        if has_more {
+            items.truncate(clamped_limit);
+        }
+        let next_cursor = if has_more {
+            items.last().map(|e| e.id)
+        } else {
+            None
+        };
+        (items, next_cursor, has_more)
+    }
+}
+
 /// Shared application state injected into Axum route handlers and middleware.
 #[derive(Clone)]
 pub struct AppState {
@@ -100,6 +194,7 @@ pub struct AppState {
     pub config: Arc<ServerConfig>,
     pub rate_limiter: Arc<RateLimiter>,
     pub perm_cache: Arc<PermissionCache>,
+    pub log_store: LogStore,
 }
 
 impl Default for AppState {
@@ -109,6 +204,7 @@ impl Default for AppState {
             config: Arc::new(ServerConfig::default()),
             rate_limiter: Arc::new(RateLimiter::new()),
             perm_cache: Arc::new(PermissionCache::default()),
+            log_store: LogStore::default(),
         }
     }
 }
@@ -127,6 +223,7 @@ impl AppState {
             config: Arc::new(config),
             rate_limiter: Arc::new(RateLimiter::new()),
             perm_cache: Arc::new(PermissionCache::default()),
+            log_store: LogStore::default(),
         }
     }
 }

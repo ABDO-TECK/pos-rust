@@ -1,5 +1,6 @@
 pub mod error;
 pub mod middleware;
+pub mod pdf;
 pub mod routes;
 pub mod state;
 
@@ -61,7 +62,7 @@ async fn system_info_handler() -> Json<ApiResponse<SystemInfoData>> {
     let data = SystemInfoData {
         engine: "rust-axum",
         database: "postgresql",
-        phase: 5,
+        phase: 6,
         version: APP_VERSION,
         channel: detect_channel(APP_VERSION).as_str(),
     };
@@ -69,7 +70,7 @@ async fn system_info_handler() -> Json<ApiResponse<SystemInfoData>> {
     Json(ApiResponse::success("system info", data))
 }
 
-/// Builds the Axum router with security middleware and Phases 1-5 routes.
+/// Builds the Axum router with security middleware and Phases 1-6 routes.
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         // Health & metadata
@@ -179,6 +180,123 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/loyalty/{customer_id}/redeem",
             post(routes::loyalty::redeem),
         )
+        // Customers & Ledgers & PDF
+        .route(
+            "/api/v1/customers",
+            get(routes::customers::index).post(routes::customers::store),
+        )
+        .route(
+            "/api/v1/customers/{id}",
+            get(routes::customers::show)
+                .put(routes::customers::update)
+                .delete(routes::customers::destroy),
+        )
+        .route(
+            "/api/v1/customers/{id}/payment",
+            post(routes::customers::add_payment),
+        )
+        .route(
+            "/api/v1/customers/ledger/{entry_id}",
+            put(routes::customers::update_ledger_entry)
+                .delete(routes::customers::delete_ledger_entry),
+        )
+        .route(
+            "/api/v1/customers/{id}/pdf",
+            get(routes::customers::ledger_pdf),
+        )
+        // Suppliers & Ledgers & PDF
+        .route(
+            "/api/v1/suppliers",
+            get(routes::suppliers::index).post(routes::suppliers::store),
+        )
+        .route(
+            "/api/v1/suppliers/{id}",
+            get(routes::suppliers::show)
+                .put(routes::suppliers::update)
+                .delete(routes::suppliers::destroy),
+        )
+        .route(
+            "/api/v1/suppliers/{id}/payment",
+            post(routes::suppliers::add_payment),
+        )
+        .route(
+            "/api/v1/suppliers/ledger/{entry_id}",
+            put(routes::suppliers::update_ledger_entry)
+                .delete(routes::suppliers::delete_ledger_entry),
+        )
+        .route(
+            "/api/v1/suppliers/{id}/pdf",
+            get(routes::suppliers::ledger_pdf),
+        )
+        // Purchases & Purchase Invoices
+        .route(
+            "/api/v1/purchases",
+            get(routes::purchases::list_purchases).post(routes::purchases::create_single),
+        )
+        .route(
+            "/api/v1/purchases/bulk",
+            post(routes::purchases::create_bulk),
+        )
+        .route(
+            "/api/v1/purchase-invoices",
+            get(routes::purchases::list_invoices),
+        )
+        .route(
+            "/api/v1/purchase-invoices/{id}",
+            get(routes::purchases::show_invoice).delete(routes::purchases::destroy_invoice),
+        )
+        // Expenses & Categories
+        .route(
+            "/api/v1/expense-categories",
+            get(routes::expenses::list_categories).post(routes::expenses::create_category),
+        )
+        .route(
+            "/api/v1/expense-categories/{id}",
+            put(routes::expenses::update_category).delete(routes::expenses::delete_category),
+        )
+        .route(
+            "/api/v1/expenses",
+            get(routes::expenses::list_expenses).post(routes::expenses::create_expense),
+        )
+        .route(
+            "/api/v1/expenses/{id}",
+            put(routes::expenses::update_expense).delete(routes::expenses::delete_expense),
+        )
+        // Reports
+        .route("/api/v1/reports/daily", get(routes::reports::daily))
+        .route("/api/v1/reports/monthly", get(routes::reports::monthly))
+        .route(
+            "/api/v1/reports/products",
+            get(routes::reports::top_products),
+        )
+        .route("/api/v1/reports/summary", get(routes::reports::summary))
+        .route("/api/v1/reports/profit", get(routes::reports::profit))
+        // Diagnostics, Metrics, Network & Logs
+        .route(
+            "/api/v1/health/diagnostics",
+            get(routes::diagnostics::diagnostics),
+        )
+        .route("/api/v1/health/metrics", get(routes::diagnostics::metrics))
+        .route(
+            "/api/v1/admin/health/slow-queries",
+            get(routes::diagnostics::slow_queries),
+        )
+        .route(
+            "/api/v1/system/network-info",
+            get(routes::diagnostics::network_info),
+        )
+        .route(
+            "/api/v1/client-log",
+            post(routes::diagnostics::store_client_log),
+        )
+        .route(
+            "/api/v1/admin/client-logs",
+            get(routes::diagnostics::list_client_logs),
+        )
+        .route(
+            "/api/v1/admin/error-logs",
+            get(routes::diagnostics::list_error_logs),
+        )
         .layer(axum_middleware::from_fn_with_state(
             state.clone(),
             middleware::csrf::csrf_middleware,
@@ -275,6 +393,6 @@ mod tests {
         let payload: serde_json::Value = serde_json::from_slice(&bytes).expect("valid json");
 
         assert_eq!(payload["data"]["engine"], "rust-axum");
-        assert_eq!(payload["data"]["phase"], 5);
+        assert_eq!(payload["data"]["phase"], 6);
     }
 }
