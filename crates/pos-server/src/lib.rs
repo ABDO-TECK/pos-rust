@@ -79,7 +79,7 @@ async fn system_info_handler() -> Json<ApiResponse<SystemInfoData>> {
     let data = SystemInfoData {
         engine: "rust-axum",
         database: "postgresql",
-        phase: 1,
+        phase: 2,
         version: APP_VERSION,
         channel: detect_channel(APP_VERSION).as_str(),
     };
@@ -183,6 +183,6 @@ mod tests {
         let payload: serde_json::Value = serde_json::from_slice(&bytes).expect("valid json");
 
         assert_eq!(payload["data"]["engine"], "rust-axum");
-        assert_eq!(payload["data"]["phase"], 1);
+        assert_eq!(payload["data"]["phase"], 2);
     }
 }

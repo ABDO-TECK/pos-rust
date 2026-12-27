@@ -1,8 +1,35 @@
+use std::io::{self, Read};
 use std::process::ExitCode;
 
 use pos_core::{detect_channel, APP_VERSION};
-use pos_db::{check_health, connect_pool, DbConfig};
+use pos_db::{
+    connect_pool, ensure_initial_admin, reset_password_by_email, run_migrations, seed_defaults,
+    verify_database, DbConfig,
+};
 use pos_runtime::{PostgresMode, RuntimePaths};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct ResetPasswordInput {
+    email: String,
+    password: String,
+}
+
+fn require_db_config() -> Result<DbConfig, ExitCode> {
+    match DbConfig::from_env() {
+        Some(cfg) => Ok(cfg),
+        None => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "ok": false,
+                    "reason": "DATABASE_URL is not configured"
+                })
+            );
+            Err(ExitCode::from(2))
+        }
+    }
+}
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -30,34 +57,151 @@ async fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        "verify-db" => {
-            let Some(cfg) = DbConfig::from_env() else {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "ok": false,
-                        "reason": "DATABASE_URL is not configured"
-                    })
-                );
+        "migrate" => {
+            let Ok(cfg) = require_db_config() else {
                 return ExitCode::from(2);
             };
             match connect_pool(&cfg).await {
                 Ok(pool) => {
-                    let result = check_health(&pool).await;
+                    let result = run_migrations(&pool).await;
                     pool.close().await;
                     match result {
                         Ok(()) => {
+                            println!("{}", serde_json::json!({ "ok": true, "action": "migrate" }));
+                            ExitCode::SUCCESS
+                        }
+                        Err(err) => {
+                            eprintln!("Migration failed: {err}");
+                            ExitCode::FAILURE
+                        }
+                    }
+                }
+                Err(err) => {
+                    eprintln!("Database connection failed: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "seed" => {
+            let Ok(cfg) = require_db_config() else {
+                return ExitCode::from(2);
+            };
+            match connect_pool(&cfg).await {
+                Ok(pool) => {
+                    let result = seed_defaults(&pool).await;
+                    pool.close().await;
+                    match result {
+                        Ok(report) => {
                             println!(
                                 "{}",
-                                serde_json::json!({
-                                    "ok": true,
-                                    "database": "postgresql"
-                                })
+                                serde_json::to_string(&report).expect("serialize seed report")
                             );
                             ExitCode::SUCCESS
                         }
                         Err(err) => {
-                            eprintln!("Database health check failed: {err}");
+                            eprintln!("Seed failed: {err}");
+                            ExitCode::FAILURE
+                        }
+                    }
+                }
+                Err(err) => {
+                    eprintln!("Database connection failed: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "initialize-admin" => {
+            let Ok(cfg) = require_db_config() else {
+                return ExitCode::from(2);
+            };
+            match connect_pool(&cfg).await {
+                Ok(pool) => {
+                    let result = ensure_initial_admin(&pool).await;
+                    pool.close().await;
+                    match result {
+                        Ok(info) => {
+                            println!(
+                                "{}",
+                                serde_json::to_string(&info).expect("serialize admin info")
+                            );
+                            ExitCode::SUCCESS
+                        }
+                        Err(err) => {
+                            eprintln!("Initial admin bootstrap failed: {err}");
+                            ExitCode::FAILURE
+                        }
+                    }
+                }
+                Err(err) => {
+                    eprintln!("Database connection failed: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "reset-password" => {
+            let mut input = String::new();
+            if let Err(err) = io::stdin().read_to_string(&mut input) {
+                eprintln!("Failed to read stdin: {err}");
+                return ExitCode::from(2);
+            }
+            let payload: ResetPasswordInput = match serde_json::from_str(&input) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    eprintln!("Invalid JSON on stdin: {err}");
+                    return ExitCode::from(2);
+                }
+            };
+            let Ok(cfg) = require_db_config() else {
+                return ExitCode::from(2);
+            };
+            match connect_pool(&cfg).await {
+                Ok(pool) => {
+                    let result =
+                        reset_password_by_email(&pool, &payload.email, &payload.password).await;
+                    pool.close().await;
+                    match result {
+                        Ok(info) => {
+                            println!(
+                                "{}",
+                                serde_json::to_string(&info).expect("serialize reset result")
+                            );
+                            ExitCode::SUCCESS
+                        }
+                        Err(err) => {
+                            eprintln!("Password reset failed: {err}");
+                            ExitCode::FAILURE
+                        }
+                    }
+                }
+                Err(err) => {
+                    eprintln!("Database connection failed: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "verify-db" => {
+            let Ok(cfg) = require_db_config() else {
+                return ExitCode::from(2);
+            };
+            match connect_pool(&cfg).await {
+                Ok(pool) => {
+                    let result = verify_database(&pool).await;
+                    pool.close().await;
+                    match result {
+                        Ok(report) => {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&report)
+                                    .expect("serialize verify report")
+                            );
+                            if report.ok {
+                                ExitCode::SUCCESS
+                            } else {
+                                ExitCode::FAILURE
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("Database verification failed: {err}");
                             ExitCode::FAILURE
                         }
                     }
@@ -69,7 +213,9 @@ async fn main() -> ExitCode {
             }
         }
         other => {
-            eprintln!("Unknown command: {other}. Available: version, status, verify-db");
+            eprintln!(
+                "Unknown command: {other}. Available: version, status, migrate, seed, initialize-admin, reset-password, verify-db"
+            );
             ExitCode::from(2)
         }
     }

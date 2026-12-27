@@ -10,5 +10,6 @@ repository.workspace = true
 pos-core.workspace = true
 pos-db.workspace = true
 pos-runtime.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

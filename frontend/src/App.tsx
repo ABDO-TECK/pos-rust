@@ -33,8 +33,8 @@ interface PhaseCardItem {
 
 const PHASES: PhaseCardItem[] = [
   { phase: 1, version: 'v0.1.0-alpha.1', title: 'التأسيس والهوية البصرية و CI/CD', status: 'done' },
-  { phase: 2, version: 'v0.1.0-alpha.2', title: 'مخطط PostgreSQL وترحيلات pos-db', status: 'next' },
-  { phase: 3, version: 'v0.1.0-alpha.3', title: 'خادم Axum والأمان و RBAC', status: 'planned' },
+  { phase: 2, version: 'v0.1.0-alpha.2', title: 'مخطط PostgreSQL وترحيلات pos-db', status: 'done' },
+  { phase: 3, version: 'v0.1.0-alpha.3', title: 'خادم Axum والأمان و RBAC', status: 'next' },
   { phase: 4, version: 'v0.1.0-alpha.4', title: 'المنتجات والأقسام والمزامنة و SSE', status: 'planned' },
   { phase: 5, version: 'v0.1.0-alpha.5', title: 'محرك المبيعات والولاء والمهام الخلفية', status: 'planned' },
   { phase: 6, version: 'v0.1.0-alpha.6', title: 'العملاء والموردون والتقارير و PDF', status: 'planned' },
@@ -191,7 +191,7 @@ export default function App() {
           >
             <div>
               <div style={{ color: '#e5e7eb', fontSize: '0.78rem', fontWeight: 600 }}>
-                الإصدار {runtime?.version ?? '0.1.0-alpha.1'}
+                الإصدار {runtime?.version ?? '0.1.0-alpha.2'}
               </div>
               <div style={{ color: '#22c55e', fontSize: '0.72rem' }}>
                 القناة: {runtime?.channel ?? 'alpha'}
@@ -215,7 +215,7 @@ export default function App() {
           <div>
             <h2>تأسيس POS Desktop — Rust + Tauri 2 + PostgreSQL</h2>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.88rem' }}>
-              المرحلة 1 من 10 — مطابقة الهوية البصرية المستخرجة مع نواة Rust وخادم Axum
+              المرحلة 2 من 10 — مخطط PostgreSQL والترحيلات وطبقة pos-db وأداة pos-cli
             </p>
           </div>
           <button
@@ -250,7 +250,7 @@ export default function App() {
               PostgreSQL
             </span>
             <span className={`badge ${health?.db_connected ? 'badge-green' : 'badge-blue'}`}>
-              {health?.db_connected ? 'متصلة' : 'مقررة في المرحلة 2'}
+              {health?.db_connected ? 'متصلة' : 'مخطط جاهز — pos-db'}
             </span>
           </div>
 
@@ -262,18 +262,18 @@ export default function App() {
               {isTauriRuntime() ? 'Tauri 2 Desktop' : 'Web Preview'}
             </span>
             <span className="badge badge-green">
-              الإصدار {runtime?.version ?? '0.1.0-alpha.1'}
+              الإصدار {runtime?.version ?? '0.1.0-alpha.2'}
             </span>
           </div>
 
           <div className="stat-card">
             <span className="stat-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <CheckCircle2 size={15} /> حالة المرحلة 1
+              <CheckCircle2 size={15} /> حالة المرحلة 2
             </span>
             <span className="stat-value" style={{ fontSize: '1.25rem' }}>
-              Alpha 1
+              Alpha 2
             </span>
-            <span className="badge badge-green">هوية بصرية 100%</span>
+            <span className="badge badge-green">مخطط PostgreSQL جاهز</span>
           </div>
         </section>
 

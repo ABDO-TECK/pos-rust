@@ -1,9 +1,23 @@
+pub mod admin;
+pub mod migrate;
+pub mod roles;
+pub mod seed;
+pub mod verify;
+
 use std::fmt;
 use std::time::Duration;
 
 use pos_core::AppError;
 use sqlx::postgres::PgPoolOptions;
 pub use sqlx::PgPool;
+
+pub use admin::{
+    ensure_initial_admin, reset_password_by_email, InitialAdminResult, PasswordResetResult,
+};
+pub use migrate::run_migrations;
+pub use roles::{ensure_least_privilege_app_role, validate_role_identifier};
+pub use seed::{seed_defaults, SeedReport};
+pub use verify::{verify_database, DatabaseVerificationReport, REQUIRED_TABLES};
 
 /// PostgreSQL connection configuration. Password is always redacted in `Debug`.
 #[derive(Clone)]

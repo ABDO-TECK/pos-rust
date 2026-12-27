@@ -1,35 +1,33 @@
 # حالة تقدم مراحل التحول (Phase Status)
 
 - **المستودع العام على GitHub:** https://github.com/ABDO-TECK/pos-rust
-- **الإصدار المنشور حالياً:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-alpha.1
+- **الإصدار المنشور حالياً:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-alpha.2
 - **المسار المحلي:** `c:\xampp\htdocs\pos-rust`
 - **القناة الحالية:** `alpha`
-- **الإصدار الحالي:** `0.1.0-alpha.1`
-- **المرحلة المكتملة:** المرحلة 1 من 10 — التأسيس واستخراج الهوية البصرية وتهيئة CI/CD
+- **الإصدار الحالي:** `0.1.0-alpha.2`
+- **المرحلة المكتملة:** المرحلة 2 من 10 — مخطط PostgreSQL الكامل والترحيلات وطبقة `pos-db` وأداة `pos-cli`
 
 ---
 
 ## سجل المراحل
 
+### المرحلة 2 — `v0.1.0-alpha.2` (الحالية)
+- **الحالة:** ✅ تم الإعداد المحلي — قيد التحقق والنشر على GitHub Actions
+- **ما تم تنفيذه:**
+  - رفع الإصدار إلى `0.1.0-alpha.2` عبر جميع الملفات الخمسة.
+  - تحويل مخطط قاعدة البيانات بالكامل إلى **PostgreSQL 16** داخل `migrations/`:
+    - `20260101000001_initial_schema.sql`: تفعيل `pg_trgm` وإنشاء الجداول الـ 29 كاملةً مع مفاتيح أجنبية مركبة لعزل الفروع (`branch_id`) وفهارس البحث العربي (`GIN gin_trgm_ops`).
+    - `20260101000002_triggers_and_notify.sql`: Triggers تحديث `updated_at`، تتبع تغييرات الكتالوج (`trg_products_catalog_{insert,update,delete}`)، إشعارات `LISTEN/NOTIFY` للمخزون (`pos_inventory_events`)، والمنظور التشخيصي `product_catalog_trigger_metadata`.
+    - `20260101000003_seed_defaults_and_rbac.sql`: الفرع الرئيسي، الإعدادات الافتراضية، وجميع صلاحيات RBAC (54 صلاحية) مع توزيع الأدوار (`admin`, `cashier`, `manager`) بدون بذور مستخدمين.
+  - توسيع `crates/pos-core` بوحدتي `permissions.rs` و `password.rs` (**Argon2id** + التحقق من قوة كلمة المرور + توليد كلمة مرور مؤقتة عشوائية `Pos-<32hex>`).
+  - تنفيذ وحدات `crates/pos-db`: `migrate.rs` (`pg_advisory_lock`)، `seed.rs`، `admin.rs` (`ensure_initial_admin` و `reset_password_by_email` مع إبطال التوكنات وسجل تدقيق إلزامي)، `verify.rs`، `roles.rs` (دور `pos_app` محدود الصلاحيات)، واختبارات التكامل الحقيقية `tests/postgres_integration.rs`.
+  - ترقية `crates/pos-cli` لدعم جميع الأوامر الـ 7: `version`, `status`, `migrate`, `seed`, `initialize-admin`, `reset-password`, `verify-db`.
+- **أين توقفنا:**
+  - جاهزية المرحلة 2 (`v0.1.0-alpha.2`) ومزامنتها مع GitHub Actions.
+- **الخطوة القادمة (المرحلة 3 — `v0.1.0-alpha.3`):**
+  - بناء نواة خادم **Axum** وطبقة الأمان كاملة: تسجيل الدخول/الخروج، توكنات SHA-256 + تدوير Refresh Tokens واكتشاف إعادة الاستخدام، CSRF HMAC، CORS، Rate Limiting، `PermissionMiddleware` (RBAC)، عزل الفروع، وإدارة المستخدمين والفروع والإعدادات و`audit_logs`.
+
 ### المرحلة 1 — `v0.1.0-alpha.1` (مكتملة)
 - **الحالة:** ✅ مكتملة ومتزامنة ومُتحقّق منها على GitHub Actions
-- **ما تم تنفيذه:**
-  - إنشاء مجلد المشروع المستقل `c:\xampp\htdocs\pos-rust`.
-  - استخراج وتوثيق الهوية البصرية الكاملة في `docs/VISUAL_IDENTITY.md` ونسخ ملفات CSS الأصلية حرفياً.
-  - توليد أيقونات 32-bit RGBA PNG صالحة لـ Tauri 2 مع `icon.ico`.
-  - تأسيس Cargo Workspace يضم: `pos-core`, `pos-db`, `pos-server`, `pos-runtime`, `pos-cli`, `src-tauri`.
-  - تأسيس واجهة `frontend/` (React 19 + TypeScript + Vite 8) بالهوية البصرية المستخرجة وجسر Tauri 2 / Web.
-  - إضافة فحص توحيد الإصدار `scripts/check-version.mjs` وخطّي GitHub Actions (`ci.yml` و `release.yml`).
-  - إصلاح متغيرات PowerShell في `release.yml` (`$env:VERSION`, `$env:CHANNEL`, `$env:PRERELEASE`) لإصدارات Tag المستقبلية.
-- **نتائج التحقق على GitHub Actions:**
-  - **CI Run (`52148253152`):** ✅ ناجح بالكامل (`Version & Frontend Checks` خلال 11 ثانية، `Rust Format, Clippy -D warnings, Tests & PostgreSQL 16` + `pos-cli` خلال 3 د 33 ث).
-  - **Release Run (`52148258775`):** ✅ ناجح بالكامل (`Verify` خلال 3 د 17 ث، `Build Windows x64 NSIS Installer` خلال 12 د 0 ث).
-  - **الأصول الموثّقة (SHA-256) في `v0.1.0-alpha.1`:**
-    - `POS Desktop_0.1.0-alpha.1_x64-setup.exe` (`3,427,126` بايت — `7f49ac2fd4e1249ed3214d6d55f97b1b5c80c5100adfa703d2621550f4148bf3`)
-    - `pos-cli.exe` (`3,770,368` بايت — `5951497bcb63b14a7b3643463628a4742c6f298d619b696277f9dad9e0899ed7`)
-    - `SHA256SUMS.txt` (`186` بايت)
-- **أين توقفنا:**
-  - انتهاء المرحلة 1 بالكامل عند الإصدار `v0.1.0-alpha.1` مع تطابق النسخة المحلية و GitHub بنسبة 100%.
-- **الخطوة القادمة (المرحلة 2 — `v0.1.0-alpha.2`):**
-  - تحويل مخطط قاعدة البيانات بالكامل من MySQL/MariaDB إلى **PostgreSQL** (`migrations/`: الجداول الـ 30 + الفهارس + `pg_trgm` + Triggers تتبع الكتالوج + عزل الفروع + RBAC seeds).
-  - تطوير `pos-db` (الترحيلات بـ `pg_advisory_lock` + أدوار `pos_app` و `pos_migration`) وأوامر `pos-cli` (`migrate`, `seed`, `verify-db`).
+- **الإصدار:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-alpha.1
+- **نتائج التحقق:** CI (`52148253152` و `52150436955`) ✅، Release (`52148258775`) ✅، مثبّت Windows x64 NSIS (`3.43 MB`) + `pos-cli.exe` (`3.77 MB`) + `SHA256SUMS.txt`.

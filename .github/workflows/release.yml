@@ -107,6 +107,10 @@ jobs:
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
+          cargo run -p pos-cli -- version
+          cargo run -p pos-cli -- status
+          cargo run -p pos-cli -- migrate
+          cargo run -p pos-cli -- seed
           cargo run -p pos-cli -- verify-db
 
   build-windows:

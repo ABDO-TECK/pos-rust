@@ -2,7 +2,7 @@
 
 نظام نقاط بيع (POS) عربي كامل لسطح مكتب Windows يعمل بدون إنترنت (Offline-First)، أُعيد بناؤه باستخدام **Rust** و **Axum** و **Tauri 2** و **PostgreSQL** مع الحفاظ التام على نفس الهوية البصرية لنظام [ABDO-TECK/pos-desktop](https://github.com/ABDO-TECK/pos-desktop).
 
-> **الحالة الحالية:** الإصدار `0.1.0-alpha.1` — **المرحلة 1 من 10** (التأسيس والهوية البصرية وهيكلة مساحة العمل وخطوط CI/CD).
+> **الحالة الحالية:** الإصدار `0.1.0-alpha.2` — **المرحلة 2 من 10** (مخطط قاعدة بيانات PostgreSQL الكامل والترحيلات وطبقة `pos-db` وأداة `pos-cli`).
 
 ---
 
@@ -12,7 +12,7 @@
 - **`crates/pos-db`**: طبقة قاعدة بيانات **PostgreSQL** باستخدام `sqlx` (مع دعم الترحيلات الآمنة، أقفال استشارية، وعزل الفروع).
 - **`crates/pos-server`**: خادم **Axum** عالي الأداء (REST API `/api/v1/*`، فحوصات الصحة `/api/v1/health`، وبث المخزون اللحظي في المراحل القادمة).
 - **`crates/pos-runtime`**: إدارة مسارات التشغيل (`%APPDATA%\POS System` و `%PROGRAMDATA%\POS System`) وأوضاع تشغيل PostgreSQL (مدمج محمول أو خارجي عبر `DATABASE_URL`).
-- **`crates/pos-cli`**: أداة سطر أوامر للإدارة (`version`, `status`, `verify-db`).
+- **`crates/pos-cli`**: أداة سطر أوامر للإدارة (`version`, `status`, `migrate`, `seed`, `initialize-admin`, `reset-password`, `verify-db`).
 - **`src-tauri/`**: غلاف سطح المكتب **Tauri 2** (Windows NSIS installer)، يطلق خادم Axum داخلياً ويعرض جسر IPC آمناً للواجهة.
 - **`frontend/`**: واجهة **React 19 + TypeScript + Vite** مبنية على نفس ملفات CSS والهوية البصرية المستخرجة بالكامل.
 

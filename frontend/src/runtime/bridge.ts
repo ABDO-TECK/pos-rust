@@ -38,7 +38,7 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
   }
   return {
     api_base_url: '',
-    version: '0.1.0-alpha.1',
+    version: '0.1.0-alpha.2',
     channel: 'alpha',
     runtime_mode: 'web',
   };

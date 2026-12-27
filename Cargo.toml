@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition = "2021"
 license = "MIT"
 authors = ["ABDO-TECK"]
@@ -30,6 +30,10 @@ tower-http = { version = "0.6", features = ["cors", "compression-gzip", "trace"]
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls", "postgres", "chrono", "uuid", "rust_decimal", "migrate"] }
+argon2 = "0.5"
+rand = "0.8"
+hex = "0.4"
+sha2 = "0.10"
 pos-core = { path = "crates/pos-core" }
 pos-db = { path = "crates/pos-db" }
 pos-server = { path = "crates/pos-server" }
