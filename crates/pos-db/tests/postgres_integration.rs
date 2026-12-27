@@ -1,16 +1,15 @@
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use pos_core::verify_password;
 use pos_db::{
     connect_pool, ensure_initial_admin, reset_password_by_email, run_migrations, seed_defaults,
     verify_database, DbConfig,
 };
+use tokio::sync::{Mutex, MutexGuard};
 
-fn db_test_guard() -> std::sync::MutexGuard<'static, ()> {
+async fn db_test_guard() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    LOCK.get_or_init(|| Mutex::new(())).lock().await
 }
 
 #[tokio::test]
@@ -18,7 +17,7 @@ async fn migrations_seeds_triggers_branch_isolation_and_admin_lifecycle() {
     let Some(cfg) = DbConfig::from_env() else {
         return;
     };
-    let _guard = db_test_guard();
+    let _guard = db_test_guard().await;
     let pool = connect_pool(&cfg).await.expect("connect to postgres");
 
     // 1. Migrations and seeds must be idempotent
