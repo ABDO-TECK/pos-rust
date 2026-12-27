@@ -222,7 +222,7 @@ async fn phase5_sales_idempotency_reserved_loyalty_and_job_queue() {
     assert_eq!(status, StatusCode::CREATED, "create cashier: {cu_body}");
 
     let (cashier_cookie, cashier_csrf) =
-        login_and_change_if_needed(&app, cashier_email, cashier_pw, cashier_pw, false).await;
+        login_and_change_if_needed(&app, cashier_email, cashier_pw, "CashierF!nal5", true).await;
 
     // Create test product (stock=10, low_stock_threshold=3, price=50, cost=30)
     let (status, _, prod_body) = send_json(
