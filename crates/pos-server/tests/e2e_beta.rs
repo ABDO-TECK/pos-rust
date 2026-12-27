@@ -6,7 +6,9 @@ use axum::http::header::{CONTENT_TYPE, COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use chrono::Utc;
 use pos_core::hash_password;
-use pos_db::{connect_pool, generate_random_hex, run_migrations, seed_defaults, DbConfig};
+use pos_db::{
+    connect_pool, generate_random_hex, process_all_pending, run_migrations, seed_defaults, DbConfig,
+};
 use pos_runtime::{
     create_backup_bytes, perform_factory_reset, restore_backup_file, QzSigner, RuntimePaths,
 };
@@ -87,6 +89,7 @@ fn merge_cookies(existing: &str, headers: &HeaderMap) -> String {
 
 async fn cleanup_beta_tables(pool: &pos_db::PgPool) {
     for stmt in [
+        "DELETE FROM job_queue",
         "DELETE FROM loyalty_transactions",
         "DELETE FROM sale_idempotency_keys",
         "DELETE FROM supplier_ledger",
@@ -345,6 +348,9 @@ async fn beta_full_journey_e2e() {
         .await
         .expect("qty after sale");
     assert_eq!(qty_after_sale, Decimal::from(6));
+
+    let processed = process_all_pending(&pool, 10).await.expect("process jobs");
+    assert!(processed >= 1, "expected at least 1 queued loyalty job");
 
     let loyalty_points: i32 =
         sqlx::query_scalar("SELECT loyalty_points FROM customers WHERE id = $1")
