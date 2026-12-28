@@ -1328,8 +1328,15 @@ async fn beta5_inventory_pagination_sync_persistence_and_printers_e2e() {
     assert_eq!(post_restore["pagination"]["reset"], true);
 
     // 4. Built-in native printer API responds cleanly.
-    let (st, _, printers_res) =
-        send_json(&app2, Method::GET, "/api/v1/printers", Some(&cookie), None, None).await;
+    let (st, _, printers_res) = send_json(
+        &app2,
+        Method::GET,
+        "/api/v1/printers",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{printers_res}");
     assert_eq!(printers_res["data"]["engine"], "pos-native-print");
 

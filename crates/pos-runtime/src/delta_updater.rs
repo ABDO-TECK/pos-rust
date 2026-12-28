@@ -204,8 +204,8 @@ fn collect_target_files(src_root: &Path) -> Result<Vec<(PathBuf, String, u64)>, 
         if !abs.exists() {
             continue;
         }
-        let meta = fs::symlink_metadata(&abs)
-            .map_err(|err| format!("تعذر قراءة بيانات المسار: {err}"))?;
+        let meta =
+            fs::symlink_metadata(&abs).map_err(|err| format!("تعذر قراءة بيانات المسار: {err}"))?;
         if meta.file_type().is_symlink() {
             continue;
         }
@@ -243,7 +243,10 @@ fn split_tar_path(posix_path: &str) -> Result<(String, String), String> {
     let Some(idx) = split_idx else {
         return Err(format!("مسار طويل جداً داخل حزمة التحديث: {posix_path}"));
     };
-    Ok((posix_path[idx + 1..].to_string(), posix_path[..idx].to_string()))
+    Ok((
+        posix_path[idx + 1..].to_string(),
+        posix_path[..idx].to_string(),
+    ))
 }
 
 fn write_tar_string(buf: &mut [u8], offset: usize, len: usize, value: &str) -> Result<(), String> {
@@ -364,7 +367,8 @@ fn read_tar_octal(buf: &[u8], offset: usize, len: usize) -> Result<u64, String> 
     if clean.is_empty() {
         return Ok(0);
     }
-    u64::from_str_radix(clean, 8).map_err(|_| "قيمة رقمية غير صالحة في رأس حزمة التحديث".to_string())
+    u64::from_str_radix(clean, 8)
+        .map_err(|_| "قيمة رقمية غير صالحة في رأس حزمة التحديث".to_string())
 }
 
 fn read_tar_str(buf: &[u8], offset: usize, len: usize) -> String {
@@ -405,8 +409,7 @@ pub fn extract_app_payload_tar(tar_path: &Path, dest_dir: &Path) -> Result<usize
     }
 
     if dest_dir.exists() {
-        fs::remove_dir_all(dest_dir)
-            .map_err(|err| format!("تعذر تنظيف مجلد التحضير: {err}"))?;
+        fs::remove_dir_all(dest_dir).map_err(|err| format!("تعذر تنظيف مجلد التحضير: {err}"))?;
     }
     fs::create_dir_all(dest_dir).map_err(|err| format!("تعذر إنشاء مجلد التحضير: {err}"))?;
 
@@ -511,13 +514,13 @@ pub fn extract_app_payload_tar(tar_path: &Path, dest_dir: &Path) -> Result<usize
 
 /// Decompresses a `.tar.zst` file using pure-Rust `ruzstd` with strict bomb protection.
 pub fn decompress_zstd_to_file(zst_path: &Path, out_tar: &Path) -> Result<u64, String> {
-    let input = File::open(zst_path).map_err(|err| format!("تعذر فتح ملف التحديث المضغوط: {err}"))?;
+    let input =
+        File::open(zst_path).map_err(|err| format!("تعذر فتح ملف التحديث المضغوط: {err}"))?;
     let mut decoder = ruzstd::decoding::StreamingDecoder::new(input)
         .map_err(|err| format!("ملف التحديث المضغوط تالف أو غير صالح: {err}"))?;
 
     if let Some(parent) = out_tar.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("تعذر إنشاء مجلد التحضير: {err}"))?;
+        fs::create_dir_all(parent).map_err(|err| format!("تعذر إنشاء مجلد التحضير: {err}"))?;
     }
     let mut output =
         File::create(out_tar).map_err(|err| format!("تعذر إنشاء ملف الفك المؤقت: {err}"))?;
@@ -596,16 +599,15 @@ pub fn apply_vcdiff_delta(
     })?;
 
     if let Some(parent) = out_tar.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("تعذر إنشاء مجلد التحضير: {err}"))?;
+        fs::create_dir_all(parent).map_err(|err| format!("تعذر إنشاء مجلد التحضير: {err}"))?;
     }
     if out_tar.exists() {
         let _ = fs::remove_file(out_tar);
     }
 
     let stderr_log = out_tar.with_extension("xdelta.err");
-    let stderr_file = File::create(&stderr_log)
-        .map_err(|err| format!("تعذر تجهيز سجل التحقق: {err}"))?;
+    let stderr_file =
+        File::create(&stderr_log).map_err(|err| format!("تعذر تجهيز سجل التحقق: {err}"))?;
 
     let mut cmd = Command::new(&xdelta3);
     cmd.args(["-d", "-f", "-s"])
@@ -653,7 +655,9 @@ pub fn apply_vcdiff_delta(
         let _ = fs::remove_file(out_tar);
         let detail = stderr_text.trim();
         if detail.is_empty() {
-            return Err("فشل تطبيق ملف التحديث الجزئي؛ تأكد أنه مخصص للإصدار المثبت حالياً".to_string());
+            return Err(
+                "فشل تطبيق ملف التحديث الجزئي؛ تأكد أنه مخصص للإصدار المثبت حالياً".to_string(),
+            );
         }
         return Err(format!(
             "فشل تطبيق ملف التحديث الجزئي (تأكد من مطابقة الإصدار): {detail}"
@@ -750,7 +754,9 @@ pub fn stage_update_package(
     let info = inspect_local_update_file(source_file)?;
     if let Some(expected) = expected_file_sha256 {
         if !info.sha256.eq_ignore_ascii_case(expected.trim()) {
-            return Err("فشل التحقق من بصمة الملف (SHA-256)؛ قد يكون الملف تالفاً أو معدّلاً".to_string());
+            return Err(
+                "فشل التحقق من بصمة الملف (SHA-256)؛ قد يكون الملف تالفاً أو معدّلاً".to_string(),
+            );
         }
     }
 
@@ -766,8 +772,7 @@ pub fn stage_update_package(
         }),
         LocalUpdateKind::TarZst => {
             let work = staging_root.join(format!("stage-{}", generate_random_hex(6)));
-            fs::create_dir_all(&work)
-                .map_err(|err| format!("تعذر إنشاء مجلد التحضير: {err}"))?;
+            fs::create_dir_all(&work).map_err(|err| format!("تعذر إنشاء مجلد التحضير: {err}"))?;
             let tar_path = work.join("payload.tar");
             let extracted_dir = work.join("files");
 
@@ -777,7 +782,7 @@ pub fn stage_update_package(
                 if let Some(expected_tar) = expected_target_tar_sha256 {
                     if !target_sha.eq_ignore_ascii_case(expected_tar.trim()) {
                         return Err(
-                            "فشل التحقق من بصمة محتوى الحزمة بعد فك الضغط (SHA-256)".to_string(),
+                            "فشل التحقق من بصمة محتوى الحزمة بعد فك الضغط (SHA-256)".to_string()
                         );
                     }
                 }
@@ -786,7 +791,9 @@ pub fn stage_update_package(
                 if !extracted_dir.join("pos-desktop.exe").exists()
                     || !extracted_dir.join("frontend").join("index.html").exists()
                 {
-                    return Err("حزمة التحديث ناقصة (ملفات البرنامج الأساسية غير مكتملة)".to_string());
+                    return Err(
+                        "حزمة التحديث ناقصة (ملفات البرنامج الأساسية غير مكتملة)".to_string()
+                    );
                 }
                 Ok(StagedUpdateInfo {
                     kind: LocalUpdateKind::TarZst,
@@ -805,8 +812,7 @@ pub fn stage_update_package(
         }
         LocalUpdateKind::Xdelta => {
             let work = staging_root.join(format!("stage-{}", generate_random_hex(6)));
-            fs::create_dir_all(&work)
-                .map_err(|err| format!("تعذر إنشاء مجلد التحضير: {err}"))?;
+            fs::create_dir_all(&work).map_err(|err| format!("تعذر إنشاء مجلد التحضير: {err}"))?;
             let src_tar = work.join("source.tar");
             let out_tar = work.join("target.tar");
             let extracted_dir = work.join("files");
@@ -826,7 +832,7 @@ pub fn stage_update_package(
                 if let Some(expected_target) = expected_target_tar_sha256 {
                     if !target_sha.eq_ignore_ascii_case(expected_target.trim()) {
                         return Err(
-                            "فشل التحقق من بصمة الإصدار الناتج عن الديلتا (SHA-256)".to_string(),
+                            "فشل التحقق من بصمة الإصدار الناتج عن الديلتا (SHA-256)".to_string()
                         );
                     }
                 }
@@ -860,7 +866,8 @@ pub fn stage_update_package(
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|err| format!("تعذر إنشاء المجلد {}: {err}", dst.display()))?;
-    for entry in fs::read_dir(src).map_err(|err| format!("تعذر قراءة المجلد: {err}"))? {
+    for entry in fs::read_dir(src).map_err(|err| format!("تعذر قراءة المجلد: {err}"))?
+    {
         let entry = entry.map_err(|err| format!("تعذر قراءة عنصر بالمجلد: {err}"))?;
         let src_path = entry.path();
         let dst_path = dst.join(entry.file_name());
@@ -917,7 +924,9 @@ pub fn apply_staged_directory_with_rollback(
     if !staged_dir.join("pos-desktop.exe").exists()
         || !staged_dir.join("frontend").join("index.html").exists()
     {
-        return Err("حزمة التحديث المجهزة ناقصة؛ تم إلغاء الاستبدال دون المساس بالنسخة الحالية".to_string());
+        return Err(
+            "حزمة التحديث المجهزة ناقصة؛ تم إلغاء الاستبدال دون المساس بالنسخة الحالية".to_string(),
+        );
     }
 
     for target in APP_TARGETS {
@@ -976,9 +985,7 @@ pub async fn download_and_stage_github_update(
         .filter(|r| !r.draft.unwrap_or(false))
         .map(|r| (r.tag_name.trim_start_matches('v').to_string(), r))
         .filter(|(ver, _)| version_matches_channel(ver, channel))
-        .max_by(|(va, _), (vb, _)| {
-            compare_versions(va, vb).unwrap_or(std::cmp::Ordering::Equal)
-        });
+        .max_by(|(va, _), (vb, _)| compare_versions(va, vb).unwrap_or(std::cmp::Ordering::Equal));
 
     let Some((latest_ver, rel)) = best else {
         return Ok(None);
@@ -1218,8 +1225,7 @@ try {{
         rollback = escape_ps(&rollback_dir),
         result = escape_ps(&result_file),
     );
-    fs::write(&script_path, script)
-        .map_err(|err| format!("تعذر تجهيز سكربت التحديث: {err}"))?;
+    fs::write(&script_path, script).map_err(|err| format!("تعذر تجهيز سكربت التحديث: {err}"))?;
 
     // Probe write permission in install_dir to decide whether UAC elevation is needed.
     let probe = install_dir.join(format!(".pos-write-probe-{}", generate_random_hex(4)));
@@ -1308,7 +1314,11 @@ mod tests {
             format!("MZ-POS-{version_marker}"),
         )
         .expect("exe");
-        fs::write(dir.join("bin/pos-cli.exe"), format!("MZ-CLI-{version_marker}")).expect("cli");
+        fs::write(
+            dir.join("bin/pos-cli.exe"),
+            format!("MZ-CLI-{version_marker}"),
+        )
+        .expect("cli");
         fs::write(
             dir.join("frontend/index.html"),
             format!("<html><body>{version_marker}</body></html>"),
@@ -1334,8 +1344,8 @@ mod tests {
         assert_eq!(info.files, 5);
 
         // Compare bit-for-bit against scripts/pack-app-payload.mjs when node is available.
-        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../scripts/pack-app-payload.mjs");
+        let script =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/pack-app-payload.mjs");
         if script.exists() {
             let node_tar = root.join("node.tar");
             if let Ok(status) = Command::new("node")

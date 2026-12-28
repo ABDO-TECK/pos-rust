@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[cfg(not(target_os = "windows"))]
 use hmac::{Hmac, Mac};
 use pos_db::generate_random_hex;
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,7 @@ const SESSION_ENTROPY: &[u8] = b"POS-Desktop-Session-v1";
 #[cfg(not(target_os = "windows"))]
 const SESSION_FILE_MAGIC: &[u8] = b"POSSESS1";
 
+#[cfg(not(target_os = "windows"))]
 type HmacSha256 = Hmac<Sha256>;
 
 /// Desktop authentication tokens persisted securely across app restarts.
@@ -36,8 +38,7 @@ fn session_path(config_dir: &Path) -> PathBuf {
 
 fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("تعذر إنشاء مجلد الإعدادات: {err}"))?;
+        fs::create_dir_all(parent).map_err(|err| format!("تعذر إنشاء مجلد الإعدادات: {err}"))?;
     }
     let file_name = path
         .file_name()
@@ -241,7 +242,11 @@ fn seal_with_secret(secret: &str, plain: &[u8]) -> Result<Vec<u8>, String> {
     let nonce_hex = generate_random_hex(16);
     let nonce = hex::decode(nonce_hex).map_err(|err| format!("nonce error: {err}"))?;
     let stream = derive_keystream(secret, &nonce, plain.len());
-    let ciphertext: Vec<u8> = plain.iter().zip(stream.iter()).map(|(a, b)| a ^ b).collect();
+    let ciphertext: Vec<u8> = plain
+        .iter()
+        .zip(stream.iter())
+        .map(|(a, b)| a ^ b)
+        .collect();
     let tag = compute_session_mac(secret, &nonce, &ciphertext)?;
 
     let mut blob = Vec::with_capacity(SESSION_FILE_MAGIC.len() + 16 + 32 + ciphertext.len());

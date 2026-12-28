@@ -749,7 +749,15 @@ mod win32 {
         let mut needed: u32 = 0;
         let mut returned: u32 = 0;
         unsafe {
-            let _ = EnumPrintersW(flags, ptr::null(), 2, ptr::null_mut(), 0, &mut needed, &mut returned);
+            let _ = EnumPrintersW(
+                flags,
+                ptr::null(),
+                2,
+                ptr::null_mut(),
+                0,
+                &mut needed,
+                &mut returned,
+            );
             if needed == 0 {
                 return Ok(Vec::new());
             }
@@ -786,7 +794,11 @@ mod win32 {
                     port_name: from_wide_ptr(info.p_port_name),
                 });
             }
-            result.sort_by(|a, b| b.is_default.cmp(&a.is_default).then_with(|| a.name.cmp(&b.name)));
+            result.sort_by(|a, b| {
+                b.is_default
+                    .cmp(&a.is_default)
+                    .then_with(|| a.name.cmp(&b.name))
+            });
             Ok(result)
         }
     }
@@ -852,7 +864,12 @@ mod win32 {
         let job_w = to_wide(job_name);
 
         unsafe {
-            let hdc = CreateDCW(driver_w.as_ptr(), printer_w.as_ptr(), ptr::null(), ptr::null());
+            let hdc = CreateDCW(
+                driver_w.as_ptr(),
+                printer_w.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+            );
             if hdc.is_null() {
                 return Err(format!("تعذر الاتصال بتعريف الطابعة: {printer}"));
             }
@@ -1014,10 +1031,7 @@ mod tests {
             .expect("escpos encode");
         assert!(encoded.starts_with(ESC_INIT));
         // First band header: GS v 0 0 2 0 0 1 (256 rows)
-        assert_eq!(
-            &encoded[2..10],
-            &[0x1D, 0x76, 0x30, 0x00, 2, 0, 0x00, 0x01]
-        );
+        assert_eq!(&encoded[2..10], &[0x1D, 0x76, 0x30, 0x00, 2, 0, 0x00, 0x01]);
         let second_header_offset = 10 + (2 * 256);
         assert_eq!(
             &encoded[second_header_offset..second_header_offset + 8],

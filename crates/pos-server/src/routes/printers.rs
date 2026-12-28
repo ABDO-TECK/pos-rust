@@ -27,9 +27,12 @@ pub async fn list(
         .await
         .map_err(|err| ApiError::internal(format!("Print worker failed: {err}")))?
         .map_err(|err| {
-            state
-                .log_store
-                .push("server", "warning", &err, json!({ "action": "list_printers" }));
+            state.log_store.push(
+                "server",
+                "warning",
+                &err,
+                json!({ "action": "list_printers" }),
+            );
             ApiError::bad_request(err)
         })?;
     let default_printer = printers
@@ -57,9 +60,12 @@ pub async fn print_bitmap_route(
         .await
         .map_err(|err| ApiError::internal(format!("Print worker failed: {err}")))?
         .map_err(|err| {
-            state
-                .log_store
-                .push("server", "warning", &err, json!({ "action": "print_bitmap" }));
+            state.log_store.push(
+                "server",
+                "warning",
+                &err,
+                json!({ "action": "print_bitmap" }),
+            );
             ApiError::bad_request(err)
         })?;
     Ok(Json(ApiResponse::success(result.message.clone(), result)))
@@ -95,9 +101,12 @@ pub async fn cash_drawer_route(
         .await
         .map_err(|err| ApiError::internal(format!("Print worker failed: {err}")))?
         .map_err(|err| {
-            state
-                .log_store
-                .push("server", "warning", &err, json!({ "action": "cash_drawer" }));
+            state.log_store.push(
+                "server",
+                "warning",
+                &err,
+                json!({ "action": "cash_drawer" }),
+            );
             ApiError::bad_request(err)
         })?;
     Ok(Json(ApiResponse::success(result.message.clone(), result)))

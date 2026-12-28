@@ -104,9 +104,6 @@ pub struct PickedUpdateFileResult {
     pub sha256: Option<String>,
     pub detected_version: Option<String>,
 }
-    pub access_token: String,
-    pub refresh_token: String,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DesktopSession {
@@ -956,9 +953,7 @@ async fn print_test_page_cmd(
     printer_name: Option<String>,
     mode: Option<String>,
 ) -> Result<PrintJobResult, String> {
-    tokio::task::spawn_blocking(move || {
-        print_test_page(printer_name.as_deref(), mode.as_deref())
-    })
+    tokio::task::spawn_blocking(move || print_test_page(printer_name.as_deref(), mode.as_deref()))
     .await
     .map_err(|err| format!("تعذر طباعة صفحة الاختبار: {err}"))?
 }
@@ -971,7 +966,10 @@ async fn pick_update_file(app: AppHandle) -> Result<PickedUpdateFileResult, Stri
             .dialog()
             .file()
             .set_title("اختيار ملف تحديث النظام")
-            .add_filter("ملفات التحديث (*.xdelta, *.tar.zst, *.exe)", &["xdelta", "zst", "exe"])
+            .add_filter(
+                "ملفات التحديث (*.xdelta, *.tar.zst, *.exe)",
+                &["xdelta", "zst", "exe"],
+            )
             .blocking_pick_file()
     })
     .await

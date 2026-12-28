@@ -465,7 +465,8 @@ async fn main() -> ExitCode {
                 eprintln!("Usage: pos-cli verify-delta --install-dir=<dir> [--delta=<file.xdelta> | --payload-zst=<file.tar.zst>] [--expected-tar-sha256=<hex>]");
                 return ExitCode::from(2);
             };
-            let work = std::env::temp_dir().join(format!("pos-verify-delta-{}", std::process::id()));
+            let work =
+                std::env::temp_dir().join(format!("pos-verify-delta-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&work);
             if let Err(err) = std::fs::create_dir_all(&work) {
                 eprintln!("Failed to create work dir: {err}");
