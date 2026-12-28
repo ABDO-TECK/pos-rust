@@ -1,0 +1,385 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::body::{to_bytes, Body};
+use axum::http::header::{CONTENT_TYPE, COOKIE, SET_COOKIE};
+use axum::http::{HeaderMap, Method, Request, StatusCode};
+use pos_core::hash_password;
+use pos_db::{connect_pool, run_migrations, seed_defaults, DbConfig};
+use pos_server::{build_router, AppState, ServerConfig};
+use rust_decimal::Decimal;
+use serde_json::{json, Value};
+use tokio::sync::Barrier;
+use tokio::task::JoinSet;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+async fn send_json(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    cookie_header: Option<&str>,
+    xsrf_token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, HeaderMap, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(c) = cookie_header {
+        builder = builder.header(COOKIE, c);
+    }
+    if let Some(x) = xsrf_token {
+        builder = builder.header("x-xsrf-token", x);
+    }
+    let req_body = if let Some(val) = body {
+        builder = builder.header(CONTENT_TYPE, "application/json");
+        Body::from(val.to_string())
+    } else {
+        Body::empty()
+    };
+
+    let response = app
+        .clone()
+        .oneshot(builder.body(req_body).expect("build request"))
+        .await
+        .expect("router response");
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .expect("read body");
+    let json = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+    (status, headers, json)
+}
+
+fn merge_cookies(existing: &str, headers: &HeaderMap) -> String {
+    let mut pairs: Vec<String> = existing
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    for val in headers.get_all(SET_COOKIE).iter() {
+        if let Ok(s) = val.to_str() {
+            if let Some(first) = s.split(';').next() {
+                if let Some((k, _)) = first.split_once('=') {
+                    pairs.retain(|p| !p.starts_with(&format!("{k}=")));
+                }
+                pairs.push(first.to_string());
+            }
+        }
+    }
+    pairs.join("; ")
+}
+
+async fn cleanup_tables(pool: &pos_db::PgPool) {
+    for stmt in [
+        "DELETE FROM job_queue",
+        "DELETE FROM loyalty_transactions",
+        "DELETE FROM sale_idempotency_keys",
+        "DELETE FROM supplier_ledger",
+        "DELETE FROM customer_ledger",
+        "DELETE FROM purchases",
+        "DELETE FROM purchase_invoices",
+        "DELETE FROM invoice_items",
+        "DELETE FROM invoices",
+        "DELETE FROM expenses",
+        "DELETE FROM expense_categories",
+        "DELETE FROM inventory_events",
+        "DELETE FROM product_catalog_changes",
+        "DELETE FROM product_barcodes",
+        "DELETE FROM price_history",
+        "DELETE FROM products",
+        "DELETE FROM categories",
+        "DELETE FROM suppliers",
+        "DELETE FROM customers",
+        "DELETE FROM refresh_tokens",
+        "DELETE FROM tokens",
+        "DELETE FROM audit_logs",
+        "DELETE FROM users",
+    ] {
+        sqlx::query(stmt).execute(pool).await.expect(stmt);
+    }
+}
+
+#[tokio::test]
+async fn stress_baseline_concurrency_idempotency_and_read_burst() {
+    let Some(cfg) = DbConfig::from_env() else {
+        return;
+    };
+    let pool = connect_pool(&cfg).await.expect("connect db");
+    let mut lock_conn = pool.acquire().await.expect("acquire lock conn");
+    sqlx::query("SELECT pg_advisory_lock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await
+        .expect("advisory lock");
+
+    run_migrations(&pool).await.expect("migrate");
+    seed_defaults(&pool).await.expect("seed");
+    cleanup_tables(&pool).await;
+
+    // Ensure strict non-negative stock policy is enabled.
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES ('prevent_negative_stock', '1')
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+    )
+    .execute(&pool)
+    .await
+    .expect("set prevent_negative_stock");
+
+    let admin_email = "stress_admin@test.local";
+    let admin_pw = "StressAdmin!2026";
+    let admin_hash = hash_password(admin_pw).expect("hash admin");
+    sqlx::query(
+        "INSERT INTO users (name, email, password, role, branch_id, force_password_change)
+         VALUES ('مدير ضغط', $1, $2, 'admin', 1, FALSE)",
+    )
+    .bind(admin_email)
+    .bind(&admin_hash)
+    .execute(&pool)
+    .await
+    .expect("insert admin");
+
+    let server_cfg = ServerConfig {
+        csrf_secret: "stress-baseline-csrf-secret-0123456789abcdef".to_string(),
+        token_lifetime_secs: 3600,
+        refresh_token_lifetime_secs: 86_400,
+        secure_cookies: false,
+        rate_limit_enabled: false,
+    };
+    let app = build_router(AppState::with_db(pool.clone(), server_cfg));
+
+    let (status, csrf_headers, csrf_body) =
+        send_json(&app, Method::GET, "/api/v1/csrf-cookie", None, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let xsrf = csrf_body["data"]["csrf_token"]
+        .as_str()
+        .expect("csrf token")
+        .to_string();
+    let cookie = merge_cookies("", &csrf_headers);
+
+    let (status, login_headers, login_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/login",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({ "email": admin_email, "password": admin_pw })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{login_body}");
+    let cookie = merge_cookies(&cookie, &login_headers);
+
+    // 1. Concurrent Inventory Race / Double-Spend Stress Test:
+    // Stock = 5, 20 concurrent buyers each requesting quantity 1 behind a Barrier(20).
+    let (status, _, race_prod) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/products",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({
+            "name": "منتج سباق المخزون",
+            "barcode": "STRESS-RACE-001",
+            "price": 25.0,
+            "cost": 15.0,
+            "quantity": 5.0,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{race_prod}");
+    let race_product_id = race_prod["data"]["id"].as_i64().expect("race product id");
+
+    let race_count = 20usize;
+    let race_barrier = Arc::new(Barrier::new(race_count));
+    let mut race_set = JoinSet::new();
+    let race_start = Instant::now();
+
+    for _ in 0..race_count {
+        let app_c = app.clone();
+        let cookie_c = cookie.clone();
+        let xsrf_c = xsrf.clone();
+        let barrier_c = Arc::clone(&race_barrier);
+        let key = Uuid::new_v4().to_string();
+        race_set.spawn(async move {
+            barrier_c.wait().await;
+            send_json(
+                &app_c,
+                Method::POST,
+                "/api/v1/sales",
+                Some(&cookie_c),
+                Some(&xsrf_c),
+                Some(json!({
+                    "idempotency_key": key,
+                    "payment_method": "cash",
+                    "items": [{ "product_id": race_product_id, "quantity": 1 }],
+                })),
+            )
+            .await
+            .0
+        });
+    }
+
+    let mut race_created = 0usize;
+    let mut race_rejected = 0usize;
+    while let Some(res) = race_set.join_next().await {
+        let st = res.expect("join race task");
+        assert!(!st.is_server_error(), "race request returned 5xx: {st}");
+        if st == StatusCode::CREATED {
+            race_created += 1;
+        } else if matches!(
+            st,
+            StatusCode::BAD_REQUEST | StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY
+        ) {
+            race_rejected += 1;
+        } else {
+            panic!("unexpected race status: {st}");
+        }
+    }
+    let race_elapsed = race_start.elapsed();
+    assert_eq!(race_created, 5, "exactly 5 concurrent sales must succeed");
+    assert_eq!(race_rejected, 15, "remaining 15 must be rejected cleanly");
+    assert!(
+        race_elapsed < Duration::from_secs(15),
+        "race burst took too long: {race_elapsed:?}"
+    );
+
+    let remaining_qty: Decimal = sqlx::query_scalar("SELECT quantity FROM products WHERE id = $1")
+        .bind(race_product_id)
+        .fetch_one(&pool)
+        .await
+        .expect("remaining qty");
+    assert_eq!(remaining_qty, Decimal::ZERO, "stock must never go negative");
+
+    let race_invoice_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM invoice_items WHERE product_id = $1")
+            .bind(race_product_id)
+            .fetch_one(&pool)
+            .await
+            .expect("count race invoices");
+    assert_eq!(race_invoice_count, 5);
+
+    // 2. Idempotency Storm Stress Test:
+    // Stock = 50, 25 concurrent requests sharing the EXACT SAME idempotency_key.
+    let (status, _, idem_prod) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/products",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({
+            "name": "منتج عاصفة التكرار",
+            "barcode": "STRESS-IDEM-001",
+            "price": 10.0,
+            "cost": 5.0,
+            "quantity": 50.0,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{idem_prod}");
+    let idem_product_id = idem_prod["data"]["id"].as_i64().expect("idem product id");
+
+    let storm_key = Uuid::new_v4().to_string();
+    let storm_count = 25usize;
+    let storm_barrier = Arc::new(Barrier::new(storm_count));
+    let mut storm_set = JoinSet::new();
+
+    for _ in 0..storm_count {
+        let app_c = app.clone();
+        let cookie_c = cookie.clone();
+        let xsrf_c = xsrf.clone();
+        let barrier_c = Arc::clone(&storm_barrier);
+        let key_c = storm_key.clone();
+        storm_set.spawn(async move {
+            barrier_c.wait().await;
+            send_json(
+                &app_c,
+                Method::POST,
+                "/api/v1/sales",
+                Some(&cookie_c),
+                Some(&xsrf_c),
+                Some(json!({
+                    "idempotency_key": key_c,
+                    "payment_method": "cash",
+                    "items": [{ "product_id": idem_product_id, "quantity": 2 }],
+                })),
+            )
+            .await
+        });
+    }
+
+    let mut canonical_invoice_id: Option<i64> = None;
+    let mut storm_ok = 0usize;
+    while let Some(res) = storm_set.join_next().await {
+        let (st, _, body) = res.expect("join storm task");
+        assert!(!st.is_server_error(), "storm request returned 5xx: {st}");
+        if st == StatusCode::CREATED || st == StatusCode::OK {
+            storm_ok += 1;
+            let inv_id = body["data"]["invoice"]["id"]
+                .as_i64()
+                .expect("invoice id in idempotency response");
+            if let Some(expected) = canonical_invoice_id {
+                assert_eq!(inv_id, expected, "idempotency returned divergent invoice");
+            } else {
+                canonical_invoice_id = Some(inv_id);
+            }
+        }
+    }
+    assert!(
+        storm_ok >= 1,
+        "at least one request in idempotency storm must succeed"
+    );
+
+    let idem_qty: Decimal = sqlx::query_scalar("SELECT quantity FROM products WHERE id = $1")
+        .bind(idem_product_id)
+        .fetch_one(&pool)
+        .await
+        .expect("idem qty");
+    assert_eq!(
+        idem_qty,
+        Decimal::from(48),
+        "stock must be deducted strictly once"
+    );
+
+    let idem_invoice_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM invoice_items WHERE product_id = $1")
+            .bind(idem_product_id)
+            .fetch_one(&pool)
+            .await
+            .expect("count idem invoices");
+    assert_eq!(idem_invoice_count, 1);
+
+    // 3. High-Concurrency Read Burst Test: 60 concurrent GETs across core endpoints.
+    let burst_paths = [
+        "/api/v1/products",
+        "/api/v1/products/sync?limit=50",
+        "/api/v1/categories",
+        "/api/v1/reports/summary",
+    ];
+    let burst_count = 60usize;
+    let burst_barrier = Arc::new(Barrier::new(burst_count));
+    let mut burst_set = JoinSet::new();
+    let burst_start = Instant::now();
+
+    for i in 0..burst_count {
+        let app_c = app.clone();
+        let cookie_c = cookie.clone();
+        let barrier_c = Arc::clone(&burst_barrier);
+        let uri = burst_paths[i % burst_paths.len()];
+        burst_set.spawn(async move {
+            barrier_c.wait().await;
+            let (st, _, _) = send_json(&app_c, Method::GET, uri, Some(&cookie_c), None, None).await;
+            (uri, st)
+        });
+    }
+
+    while let Some(res) = burst_set.join_next().await {
+        let (uri, st) = res.expect("join burst task");
+        assert_eq!(st, StatusCode::OK, "burst GET failed on {uri}: {st}");
+    }
+    let burst_elapsed = burst_start.elapsed();
+    assert!(
+        burst_elapsed < Duration::from_secs(15),
+        "read burst exceeded 15s SLO: {burst_elapsed:?}"
+    );
+
+    cleanup_tables(&pool).await;
+}

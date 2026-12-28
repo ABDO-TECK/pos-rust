@@ -14,7 +14,7 @@ env:
 
 jobs:
   verify:
-    name: Verify Tag, Frontend, Rust & PostgreSQL 16
+    name: Verify Tag, Frontend, Security, Rust & PostgreSQL 16
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -75,10 +75,11 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Verify manifests and build frontend
+      - name: Verify manifests, audit and build frontend
         run: |
           npm ci
           npm --prefix frontend ci
+          npm --prefix frontend audit --audit-level=high
           npm run check:version
           npm run frontend:typecheck
           npm run frontend:build
@@ -99,10 +100,20 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Install cargo-audit and cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny
+
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Run fmt, clippy, and tests
+      - name: Run supply-chain security audit
+        run: |
+          cargo audit --ignore RUSTSEC-2023-0071
+          cargo deny check advisories sources
+
+      - name: Run fmt, clippy, and tests (including security & stress suites)
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
@@ -115,7 +126,7 @@ jobs:
           cargo run -p pos-cli -- process-jobs
 
   build-windows:
-    name: Build Windows x64 Inno Setup Installer (Self-Contained)
+    name: Build Windows x64 Full Setup & Binary Delta
     needs: verify
     runs-on: windows-latest
     steps:
@@ -231,13 +242,20 @@ jobs:
           $setupExe = "release-artifacts\POS-Desktop-Setup-$version-x64.exe"
           ./scripts/verify-inno-installer.ps1 -InstallerPath $setupExe -ExpectedVersion $version
 
-      - name: Collect release artifacts and SHA256SUMS
+      - name: Stage pos-cli.exe and build verified Binary Delta + update-manifest.json
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $out = "release-artifacts"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           Copy-Item "target/release/pos-cli.exe" (Join-Path $out "pos-cli.exe") -Force
+          ./scripts/build-binary-delta.ps1 -Version "${{ needs.verify.outputs.version }}" -Channel "${{ needs.verify.outputs.channel }}" -StagingDir "installer-staging" -OutputDir $out -Repo "${{ github.repository }}"
 
+      - name: Generate SHA256SUMS for all release artifacts
+        shell: pwsh
+        run: |
+          $out = "release-artifacts"
           $sums = Get-ChildItem $out -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name | ForEach-Object {
             $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower()
             "$hash  $($_.Name)"
@@ -263,15 +281,23 @@ jobs:
           PRERELEASE: ${{ needs.verify.outputs.prerelease }}
         run: |
           $tag = "v$env:VERSION"
+          $deltaLine = "- **Binary Delta Update:** Not generated (no prior release baseline)."
+          $manifestPath = "release-artifacts\update-manifest.json"
+          if (Test-Path $manifestPath) {
+            $m = Get-Content $manifestPath -Raw | ConvertFrom-Json
+            if ($null -ne $m.binary_delta) {
+              $deltaMB = [math]::Round($m.binary_delta.size / 1MB, 2)
+              $deltaLine = "- **Binary Delta Update (existing users):** ``$($m.binary_delta.filename)`` ($deltaMB MB, xdelta3 VCDIFF from ``$($m.binary_delta.from_tag)``, $($m.binary_delta.savings_percent)% savings, round-trip SHA-256 verified)."
+            }
+          }
           $notes = @(
             "## POS Desktop Rust + PostgreSQL - $tag ($env:CHANNEL)"
             ''
-            '- First **Beta** release with a **self-contained, zero-prerequisite Inno Setup 6 Windows x64 installer**.'
-            '- Bundles trimmed embedded **PostgreSQL 16.9** (with `pg_trgm`), **VC++ 2015-2022 x64 Redistributable**, and **WebView2 Runtime** (silent registry-checked installs).'
-            '- Installs a professional multi-folder layout under `C:\Program Files\POS Desktop` while keeping data safe in `C:\ProgramData\POS System` and `%APPDATA%\POS System`.'
-            '- Maximum LZMA2 ultra64 solid compression + Rust release size optimizations (`opt-level = "s"`, thin LTO, stripped symbols).'
-            '- Verified on GitHub Actions with full Beta E2E suite, embedded PG16 smoke test, and silent install/uninstall verification.'
-            ('- Includes `POS-Desktop-Setup-' + $env:VERSION + '-x64.exe`, `pos-cli.exe`, and `SHA256SUMS.txt`.')
+            '- **Full Self-Contained Setup (new users):** `POS-Desktop-Setup-' + $env:VERSION + '-x64.exe` (Inno Setup 6 + trimmed PostgreSQL 16.9 + VC++ 2015-2022 x64 + WebView2 Runtime).'
+            $deltaLine
+            '- **App Payload Reference:** `POS-Desktop-AppPayload-' + $env:VERSION + '-x64.tar.zst` (deterministic POSIX ustar tar + zstd -19).'
+            '- **Manifest & CLI:** `update-manifest.json`, `pos-cli.exe`, and `SHA256SUMS.txt`.'
+            '- **Verified Gates:** `cargo-audit`, `cargo-deny`, `npm audit --audit-level=high`, `security_*.rs`, `stress_*.rs`, `e2e_beta.rs`, embedded PG16 smoke test, and silent install/uninstall verification.'
           ) -join "`n"
           $notesFile = "release-notes.md"
           $notes | Set-Content -Path $notesFile -Encoding utf8

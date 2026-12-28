@@ -1,0 +1,33 @@
+name: إصلاح مشكلة (Bug Report)
+description: توثيق وإصلاح خلل مع فحص الأثر الأمني واختبارات الانحدار والضغط
+title: "[Bug] "
+labels: ["bug", "beta"]
+body:
+  - type: textarea
+    id: repro
+    attributes:
+      label: خطوات إعادة الإنتاج (Reproduction)
+      description: اشرح المشكلة وخطوات حدوثها والسلوك المتوقع مقابل الفعلي
+    validations:
+      required: true
+  - type: textarea
+    id: root_cause
+    attributes:
+      label: السبب الجذري المقترح (Root Cause)
+      description: الملفات/المسارات المتأثرة وسبب الخلل
+    validations:
+      required: false
+  - type: textarea
+    id: security_check
+    attributes:
+      label: الفحص الأمني (Security Check)
+      description: هل يفتح هذا الخلل أي ثغرة أمنية أو تجاوز صلاحيات أو تسريب بيانات أو خلل في سلامة المخزون/الأموال؟
+    validations:
+      required: true
+  - type: textarea
+    id: tests
+    attributes:
+      label: اختبارات الانحدار والضغط (Regression & Stress Tests)
+      description: كيف سنضمن عدم عودة الخلل؟ (اختبار وحدة/تكامل/أمان/ضغط)
+    validations:
+      required: true

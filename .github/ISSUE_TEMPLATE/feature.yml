@@ -1,0 +1,49 @@
+name: ميزة جديدة / تحسين (Feature)
+description: اقتراح أو تنفيذ ميزة جديدة مع خطة الأمان واختبار الضغط وفق الدستور الهندسي
+title: "[Feature] "
+labels: ["enhancement", "beta"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: وصف الميزة والهدف (Feature Spec)
+      description: اشرح الميزة بدقة والمشكلة التي تحلها والمكونات المتأثرة (pos-core/pos-db/pos-server/pos-runtime/src-tauri/frontend)
+    validations:
+      required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: الأثر الأمني وخطة كشف الثغرات (Security Impact)
+      description: حدد الصلاحيات (RBAC)، عزل الفروع، CSRF، التحقق من المدخلات، وأي مخاطر OWASP/CWE واختبارات `security_*.rs` المطلوبة
+    validations:
+      required: true
+  - type: textarea
+    id: stress
+    attributes:
+      label: خطة اختبارات الضغط والتحمل (Stress Test Plan)
+      description: حدد سيناريوهات التزامن/الحمل/Idempotency/الأحجام الكبيرة واختبارات `stress_*.rs` المطلوبة
+    validations:
+      required: true
+  - type: checkboxes
+    id: skills
+    attributes:
+      label: المهارات الواجب تفعيلها (.agents/skills/)
+      options:
+        - label: security-vulnerability-audit
+        - label: stress-and-resilience-testing
+        - label: rust-axum-tauri-postgres
+        - label: react-typescript-strict
+        - label: pos-ui-ux-design
+        - label: github-issue-and-release-flow
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: معايير القبول (Acceptance Criteria)
+      value: |
+        - [ ] تنفيذ الميزة ضمن الحدود المعمارية الصحيحة
+        - [ ] إضافة واجتياز اختبارات الأمان (`security_*.rs`)
+        - [ ] إضافة واجتياز اختبارات الضغط والتزامن (`stress_*.rs`)
+        - [ ] نجاح 100% من CI (`Version & Frontend`, `Security Audit`, `Rust & PG16`)
+        - [ ] (عند الإصدار) نشر Full Setup + Binary Delta المتحقق منه + `update-manifest.json`
+    validations:
+      required: true

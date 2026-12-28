@@ -1,0 +1,33 @@
+name: مراجعة أمنية / ثغرة (Security Audit)
+description: توثيق ثغرة أمنية أو تدقيق سلسلة توريد أو تحصين وفق OWASP/CWE
+title: "[Security] "
+labels: ["security", "beta"]
+body:
+  - type: textarea
+    id: surface
+    attributes:
+      label: سطح الهجوم والملفات المتأثرة (Attack Surface)
+      description: المسارات أو الدوال أو التبعيات المعنية
+    validations:
+      required: true
+  - type: textarea
+    id: classification
+    attributes:
+      label: التصنيف (OWASP / CWE / Severity / RUSTSEC / GHSA)
+      description: مثال: CWE-89 / OWASP A03 / High
+    validations:
+      required: true
+  - type: textarea
+    id: poc
+    attributes:
+      label: اختبار إثبات الاستغلال (Exploit PoC Test)
+      description: وصف أو كود اختبار `security_*.rs` يثبت وجود المشكلة قبل الإصلاح ورفضها بعد الإصلاح
+    validations:
+      required: true
+  - type: textarea
+    id: mitigation
+    attributes:
+      label: المعالجة والتحقق (Mitigation & Verification)
+      description: الإصلاح المقترح ودليل اجتياز `cargo audit`, `cargo deny`, `npm audit`, وCI
+    validations:
+      required: true

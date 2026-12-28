@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Engineering Constitution (الدستور الهندسي)
+    url: https://github.com/ABDO-TECK/pos-rust/blob/main/docs/ENGINEERING_CONSTITUTION.md
+    about: راجع القوانين السبع قبل فتح أي Issue أو تنفيذ أي تعديل
