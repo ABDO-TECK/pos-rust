@@ -221,10 +221,7 @@ async fn bootstrap_runtime(desktop: DesktopState) -> Result<String, (String, Str
 fn reveal_main_and_close_splash(app: &AppHandle, show_recovery: bool) {
     if let Some(main_win) = app.get_webview_window("main") {
         if show_recovery {
-            let _ =
-                main_win.navigate("recovery.html".parse().unwrap_or_else(|_| {
-                    "http://tauri.localhost/recovery.html".parse().expect("url")
-                }));
+            let _ = main_win.eval("window.location.replace('/recovery.html');");
         }
         let _ = main_win.show();
         let _ = main_win.set_focus();

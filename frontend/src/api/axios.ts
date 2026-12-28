@@ -43,8 +43,15 @@ api.interceptors.request.use(async (config: InternalAxiosRequestConfig) => {
     config.headers['X-XSRF-TOKEN'] = sig
   }
 
-  // Prepend dynamic API base URL if available in Electron runtime
-  const dynamicBase = window.API_BASE_URL
+  // Resolve and cache dynamic API base URL if desktop bootstrap finished after initial render
+  let dynamicBase = window.API_BASE_URL
+  if (!dynamicBase && window.posRuntime?.getApiBaseUrl) {
+    const resolved = await window.posRuntime.getApiBaseUrl()
+    if (resolved) {
+      window.API_BASE_URL = resolved
+      dynamicBase = resolved
+    }
+  }
   if (dynamicBase) {
     config.baseURL = dynamicBase.replace(/\/+$/, '') + '/api/v1'
   }

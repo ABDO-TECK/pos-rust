@@ -1,6 +1,7 @@
+use std::fs::File;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use pos_db::generate_random_hex;
@@ -10,6 +11,13 @@ use crate::{PostgresMode, RuntimePaths};
 
 const EMBEDDED_DB_USER: &str = "pos_app";
 const EMBEDDED_DB_NAME: &str = "pos_db";
+const INITDB_TIMEOUT: Duration = Duration::from_secs(60);
+const PG_CTL_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+const PG_CTL_START_TIMEOUT: Duration = Duration::from_secs(35);
+const PG_CTL_STOP_TIMEOUT: Duration = Duration::from_secs(20);
+const PSQL_TIMEOUT: Duration = Duration::from_secs(10);
+const DB_READY_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_LOG_EXCERPT_CHARS: usize = 2000;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -35,6 +43,85 @@ fn exe_name(base: &str) -> String {
 #[cfg(not(target_os = "windows"))]
 fn exe_name(base: &str) -> String {
     base.to_string()
+}
+
+/// Validates a PostgreSQL role or database identifier strictly to prevent SQL injection.
+pub fn validate_pg_identifier(ident: &str) -> Result<(), String> {
+    let trimmed = ident.trim();
+    if trimmed.is_empty() || trimmed.len() > 63 || trimmed != ident {
+        return Err("معرّف قاعدة البيانات غير صالح".to_string());
+    }
+    let first_ok = trimmed
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
+    let all_ok = trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !first_ok || !all_ok {
+        return Err("معرّف قاعدة البيانات يحتوي على أحرف غير مسموح بها".to_string());
+    }
+    Ok(())
+}
+
+/// Extracts the TCP port from line 4 (1-indexed) of a PostgreSQL `postmaster.pid` file.
+pub fn parse_postmaster_port(pid_file: &Path) -> Option<u16> {
+    let content = std::fs::read_to_string(pid_file).ok()?;
+    let line4 = content.lines().nth(3)?.trim();
+    let port: u16 = line4.parse().ok()?;
+    (port > 0).then_some(port)
+}
+
+/// Reads the trailing lines of a log file, redacts any secret string, and caps length.
+pub fn sanitize_log_excerpt(log_file: &Path, secret: &str, max_lines: usize) -> String {
+    let Ok(raw) = std::fs::read_to_string(log_file) else {
+        return String::new();
+    };
+    let lines: Vec<&str> = raw.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    let mut excerpt = lines[start..].join("\n");
+    if !secret.is_empty() {
+        excerpt = excerpt.replace(secret, "[REDACTED]");
+    }
+    if excerpt.chars().count() > MAX_LOG_EXCERPT_CHARS {
+        let keep: String = excerpt
+            .chars()
+            .rev()
+            .take(MAX_LOG_EXCERPT_CHARS)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        return format!("...{keep}");
+    }
+    excerpt
+}
+
+/// Waits for a spawned child process with an explicit timeout, killing it if it hangs.
+fn wait_child_with_timeout(
+    child: &mut Child,
+    timeout: Duration,
+    label: &str,
+) -> Result<ExitStatus, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("انتهت مهلة انتظار العملية ({label})"));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("تعذر متابعة حالة العملية ({label}): {err}"));
+            }
+        }
+    }
 }
 
 /// Discovered PostgreSQL CLI binaries (`initdb`, `pg_ctl`, `pg_dump`, `psql`).
@@ -94,12 +181,17 @@ impl PgBinaries {
         if path.is_absolute() {
             return path.exists();
         }
-        quiet_command(path)
+        let Ok(mut child) = quiet_command(path)
             .arg("--version")
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()
-            .is_ok()
+            .spawn()
+        else {
+            return false;
+        };
+        wait_child_with_timeout(&mut child, Duration::from_secs(5), "version")
+            .is_ok_and(|s| s.success())
     }
 }
 
@@ -128,6 +220,8 @@ fn load_or_create_credentials(config_dir: &Path) -> Result<EmbeddedPgCredentials
             .map_err(|err| format!("تعذر قراءة بيانات PostgreSQL المدمجة: {err}"))?;
         if let Ok(creds) = serde_json::from_str::<EmbeddedPgCredentials>(&raw) {
             if !creds.password.trim().is_empty() {
+                validate_pg_identifier(&creds.user)?;
+                validate_pg_identifier(&creds.database)?;
                 return Ok(creds);
             }
         }
@@ -142,6 +236,139 @@ fn load_or_create_credentials(config_dir: &Path) -> Result<EmbeddedPgCredentials
     std::fs::write(&cred_path, json)
         .map_err(|err| format!("تعذر حفظ بيانات PostgreSQL المدمجة: {err}"))?;
     Ok(creds)
+}
+
+/// Runs `psql` with `Stdio::null()` (no pipe handles that can deadlock on Windows).
+fn run_psql_null(
+    psql: &Path,
+    port: u16,
+    creds: &EmbeddedPgCredentials,
+    database: &str,
+    sql: &str,
+) -> Result<bool, String> {
+    let port_str = port.to_string();
+    let mut child = quiet_command(psql)
+        .env("PGPASSWORD", &creds.password)
+        .args([
+            "-h",
+            "127.0.0.1",
+            "-p",
+            &port_str,
+            "-U",
+            &creds.user,
+            "-d",
+            database,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-c",
+            sql,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("فشل تشغيل psql: {err}"))?;
+
+    let status = wait_child_with_timeout(&mut child, PSQL_TIMEOUT, "psql")?;
+    Ok(status.success())
+}
+
+fn ensure_database_exists(
+    binaries: &PgBinaries,
+    port: u16,
+    creds: &EmbeddedPgCredentials,
+    log_file: &Path,
+) -> Result<(), String> {
+    validate_pg_identifier(&creds.user)?;
+    validate_pg_identifier(&creds.database)?;
+
+    let deadline = Instant::now() + DB_READY_TIMEOUT;
+    let create_sql = format!("CREATE DATABASE \"{}\"", creds.database);
+
+    while Instant::now() < deadline {
+        if let Ok(true) = run_psql_null(&binaries.psql, port, creds, &creds.database, "SELECT 1") {
+            return Ok(());
+        }
+
+        if let Ok(true) = run_psql_null(&binaries.psql, port, creds, "postgres", "SELECT 1") {
+            let _ = run_psql_null(&binaries.psql, port, creds, "postgres", &create_sql);
+            if let Ok(true) =
+                run_psql_null(&binaries.psql, port, creds, &creds.database, "SELECT 1")
+            {
+                return Ok(());
+            }
+        }
+
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    let excerpt = sanitize_log_excerpt(log_file, &creds.password, 20);
+    if excerpt.is_empty() {
+        Err(format!(
+            "تعذر تجهيز أو الاتصال بقاعدة البيانات '{}' على المنفذ {port} خلال المهلة المحددة.",
+            creds.database
+        ))
+    } else {
+        Err(format!(
+            "تعذر تجهيز أو الاتصال بقاعدة البيانات '{}' على المنفذ {port}:\n{excerpt}",
+            creds.database
+        ))
+    }
+}
+
+fn pg_ctl_stop_no_pipes(pg_ctl: &Path, pgdata_dir: &Path) {
+    let Ok(mut child) = quiet_command(pg_ctl)
+        .arg("-D")
+        .arg(pgdata_dir)
+        .arg("-m")
+        .arg("fast")
+        .arg("-t")
+        .arg("15")
+        .arg("-w")
+        .arg("stop")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    let _ = wait_child_with_timeout(&mut child, PG_CTL_STOP_TIMEOUT, "pg_ctl stop");
+}
+
+fn pg_ctl_status_running(pg_ctl: &Path, pgdata_dir: &Path) -> bool {
+    let Ok(mut child) = quiet_command(pg_ctl)
+        .arg("-D")
+        .arg(pgdata_dir)
+        .arg("status")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    wait_child_with_timeout(&mut child, PG_CTL_STATUS_TIMEOUT, "pg_ctl status")
+        .is_ok_and(|s| s.success())
+}
+
+fn build_embedded_instance(
+    paths: &RuntimePaths,
+    binaries: PgBinaries,
+    creds: &EmbeddedPgCredentials,
+    port: u16,
+) -> ManagedPostgres {
+    ManagedPostgres {
+        mode: PostgresMode::Embedded,
+        database_url: format!(
+            "postgres://{}:{}@127.0.0.1:{}/{}",
+            creds.user, creds.password, port, creds.database
+        ),
+        pgdata_dir: Some(paths.pgdata_dir.clone()),
+        binaries,
+        started_embedded: true,
+        port: Some(port),
+    }
 }
 
 /// Manages either an external PostgreSQL server (`DATABASE_URL`) or a local
@@ -192,22 +419,29 @@ impl ManagedPostgres {
 
         if !PgBinaries::is_available(&binaries.initdb)
             || !PgBinaries::is_available(&binaries.pg_ctl)
+            || !PgBinaries::is_available(&binaries.psql)
         {
             return Err(
-                "لم يتم العثور على ملفات PostgreSQL المدمجة (initdb/pg_ctl). \
+                "لم يتم العثور على ملفات PostgreSQL المدمجة (initdb/pg_ctl/psql). \
                  ثبّت الحزمة الكاملة أو اضبط متغير DATABASE_URL للاتصال بخادم خارجي."
                     .to_string(),
             );
         }
 
         let creds = load_or_create_credentials(&paths.config_dir)?;
+        let log_file = paths.logs_dir.join("postgres.log");
         let pg_version_file = paths.pgdata_dir.join("PG_VERSION");
+
         if !pg_version_file.exists() {
             let pw_file = paths.temp_dir.join("pg_init_pw.tmp");
             std::fs::write(&pw_file, format!("{}\n", creds.password))
                 .map_err(|err| format!("تعذر كتابة ملف كلمة المرور المؤقت: {err}"))?;
 
-            let init_output = quiet_command(&binaries.initdb)
+            let init_log = paths.logs_dir.join("initdb.log");
+            let stdout_file = File::create(&init_log).ok();
+            let stderr_file = stdout_file.as_ref().and_then(|f| f.try_clone().ok());
+
+            let spawn_res = quiet_command(&binaries.initdb)
                 .arg("-D")
                 .arg(&paths.pgdata_dir)
                 .arg("-U")
@@ -217,36 +451,64 @@ impl ManagedPostgres {
                 .arg("--encoding=UTF8")
                 .arg("--no-locale")
                 .arg("--auth=scram-sha-256")
-                .output();
+                .stdin(Stdio::null())
+                .stdout(stdout_file.map(Stdio::from).unwrap_or_else(Stdio::null))
+                .stderr(stderr_file.map(Stdio::from).unwrap_or_else(Stdio::null))
+                .spawn();
+
+            let mut child = match spawn_res {
+                Ok(c) => c,
+                Err(err) => {
+                    let _ = std::fs::remove_file(&pw_file);
+                    return Err(format!("فشل تشغيل initdb: {err}"));
+                }
+            };
+
+            let status = wait_child_with_timeout(&mut child, INITDB_TIMEOUT, "initdb");
             let _ = std::fs::remove_file(&pw_file);
 
-            let output = init_output.map_err(|err| format!("فشل تشغيل initdb: {err}"))?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(format!("فشل تهيئة قاعدة البيانات (initdb): {stderr}"));
+            let status = status?;
+            if !status.success() {
+                let excerpt = sanitize_log_excerpt(&init_log, &creds.password, 20);
+                return Err(format!("فشل تهيئة قاعدة البيانات (initdb): {excerpt}"));
             }
         }
 
+        // Recover stale postmaster.pid or reuse/restart an orphan embedded PostgreSQL process.
         let pid_file = paths.pgdata_dir.join("postmaster.pid");
         if pid_file.exists() {
-            let status_ok = quiet_command(&binaries.pg_ctl)
-                .arg("-D")
-                .arg(&paths.pgdata_dir)
-                .arg("status")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
-            if !status_ok {
+            if !pg_ctl_status_running(&binaries.pg_ctl, &paths.pgdata_dir) {
                 let _ = std::fs::remove_file(&pid_file);
+            } else {
+                if let Some(existing_port) = parse_postmaster_port(&pid_file) {
+                    if let Ok(true) =
+                        run_psql_null(&binaries.psql, existing_port, &creds, "postgres", "SELECT 1")
+                    {
+                        ensure_database_exists(&binaries, existing_port, &creds, &log_file)?;
+                        return Ok(build_embedded_instance(
+                            paths,
+                            binaries,
+                            &creds,
+                            existing_port,
+                        ));
+                    }
+                }
+                // Unresponsive or unparseable orphan server: stop cleanly before starting fresh.
+                pg_ctl_stop_no_pipes(&binaries.pg_ctl, &paths.pgdata_dir);
+                if pid_file.exists() && !pg_ctl_status_running(&binaries.pg_ctl, &paths.pgdata_dir)
+                {
+                    let _ = std::fs::remove_file(&pid_file);
+                }
             }
         }
 
         let port = pick_free_loopback_port()?;
-        let log_file = paths.logs_dir.join("postgres.log");
         let opts = format!("-h 127.0.0.1 -p {port} -c listen_addresses=127.0.0.1");
 
-        let start_out = quiet_command(&binaries.pg_ctl)
+        // CRITICAL (Windows): Always use Stdio::null() for pg_ctl start.
+        // Using Command::output() creates inheritable anonymous pipes that postgres.exe keeps open
+        // forever, causing an indefinite hang on "Starting PostgreSQL...".
+        let mut start_child = quiet_command(&binaries.pg_ctl)
             .arg("-D")
             .arg(&paths.pgdata_dir)
             .arg("-l")
@@ -254,72 +516,26 @@ impl ManagedPostgres {
             .arg("-o")
             .arg(&opts)
             .arg("-w")
+            .arg("-t")
+            .arg("30")
             .arg("start")
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
             .map_err(|err| format!("فشل تشغيل pg_ctl start: {err}"))?;
 
-        if !start_out.status.success() {
-            let stderr = String::from_utf8_lossy(&start_out.stderr);
-            return Err(format!("فشل تشغيل خادم PostgreSQL المدمج: {stderr}"));
+        let start_status =
+            wait_child_with_timeout(&mut start_child, PG_CTL_START_TIMEOUT, "pg_ctl start")?;
+        if !start_status.success() {
+            let excerpt = sanitize_log_excerpt(&log_file, &creds.password, 20);
+            return Err(format!("فشل تشغيل خادم PostgreSQL المدمج:\n{excerpt}"));
         }
 
-        let started = Self {
-            mode: PostgresMode::Embedded,
-            database_url: format!(
-                "postgres://{}:{}@127.0.0.1:{}/{}",
-                creds.user, creds.password, port, creds.database
-            ),
-            pgdata_dir: Some(paths.pgdata_dir.clone()),
-            binaries,
-            started_embedded: true,
-            port: Some(port),
-        };
-
-        // Ensure target database exists when connecting with embedded superuser.
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while Instant::now() < deadline {
-            let check = quiet_command(&started.binaries.psql)
-                .env("PGPASSWORD", &creds.password)
-                .args([
-                    "-h",
-                    "127.0.0.1",
-                    "-p",
-                    &port.to_string(),
-                    "-U",
-                    &creds.user,
-                    "-d",
-                    "postgres",
-                    "-tAc",
-                    &format!(
-                        "SELECT 1 FROM pg_database WHERE datname = '{}'",
-                        creds.database
-                    ),
-                ])
-                .output();
-            if let Ok(out) = check {
-                if out.status.success() {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    if stdout.trim() != "1" {
-                        let _ = quiet_command(&started.binaries.psql)
-                            .env("PGPASSWORD", &creds.password)
-                            .args([
-                                "-h",
-                                "127.0.0.1",
-                                "-p",
-                                &port.to_string(),
-                                "-U",
-                                &creds.user,
-                                "-d",
-                                "postgres",
-                                "-c",
-                                &format!("CREATE DATABASE \"{}\"", creds.database),
-                            ])
-                            .status();
-                    }
-                    break;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(300));
+        let mut started = build_embedded_instance(paths, binaries, &creds, port);
+        if let Err(err) = ensure_database_exists(&started.binaries, port, &creds, &log_file) {
+            started.shutdown();
+            return Err(err);
         }
 
         Ok(started)
@@ -331,16 +547,7 @@ impl ManagedPostgres {
             return;
         }
         if let Some(pgdata) = &self.pgdata_dir {
-            let _ = quiet_command(&self.binaries.pg_ctl)
-                .arg("-D")
-                .arg(pgdata)
-                .arg("-m")
-                .arg("fast")
-                .arg("-w")
-                .arg("stop")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            pg_ctl_stop_no_pipes(&self.binaries.pg_ctl, pgdata);
         }
         self.started_embedded = false;
     }
@@ -363,6 +570,91 @@ mod tests {
     }
 
     #[test]
+    fn validates_pg_identifiers_against_injection() {
+        assert!(validate_pg_identifier("pos_db").is_ok());
+        assert!(validate_pg_identifier("pos_app").is_ok());
+        assert!(validate_pg_identifier("_valid123").is_ok());
+
+        assert!(validate_pg_identifier("").is_err());
+        assert!(validate_pg_identifier("1starts_with_digit").is_err());
+        assert!(validate_pg_identifier("pos_db\"; DROP TABLE users; --").is_err());
+        assert!(validate_pg_identifier("pos db").is_err());
+        assert!(validate_pg_identifier(&"a".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn parses_valid_and_rejects_malformed_postmaster_pid() {
+        let dir = std::env::temp_dir().join(format!("pos_pid_test_{}", generate_random_hex(6)));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let pid_file = dir.join("postmaster.pid");
+
+        std::fs::write(
+            &pid_file,
+            "22060\nC:/ProgramData/POS System/pgdata\n1798415851\n53398\r\n\n127.0.0.1\n\nready\n",
+        )
+        .expect("write valid pid");
+        assert_eq!(parse_postmaster_port(&pid_file), Some(53398));
+
+        std::fs::write(&pid_file, "22060\npgdata\n123\n0\n").expect("write zero port");
+        assert_eq!(parse_postmaster_port(&pid_file), None);
+
+        std::fs::write(&pid_file, "22060\npgdata\n").expect("write short pid");
+        assert_eq!(parse_postmaster_port(&pid_file), None);
+
+        std::fs::write(&pid_file, "22060\npgdata\n123\nnotaport\n").expect("write bad port");
+        assert_eq!(parse_postmaster_port(&pid_file), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sanitizes_log_excerpt_and_redacts_secrets() {
+        let dir = std::env::temp_dir().join(format!("pos_log_test_{}", generate_random_hex(6)));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let log_file = dir.join("postgres.log");
+
+        let mut lines = Vec::new();
+        for i in 0..30 {
+            lines.push(format!("line {i}: secret=SUPER_SECRET_HEX_99"));
+        }
+        std::fs::write(&log_file, lines.join("\n")).expect("write log");
+
+        let excerpt = sanitize_log_excerpt(&log_file, "SUPER_SECRET_HEX_99", 5);
+        assert!(!excerpt.contains("SUPER_SECRET_HEX_99"));
+        assert!(excerpt.contains("[REDACTED]"));
+        assert!(excerpt.contains("line 29"));
+        assert!(!excerpt.contains("line 0"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wait_child_with_timeout_kills_hung_process() {
+        #[cfg(target_os = "windows")]
+        let mut child = quiet_command(Path::new("ping"))
+            .args(["-n", "30", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn ping");
+
+        #[cfg(not(target_os = "windows"))]
+        let mut child = quiet_command(Path::new("sleep"))
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+
+        let start = Instant::now();
+        let res = wait_child_with_timeout(&mut child, Duration::from_millis(200), "hung_test");
+        assert!(res.is_err());
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
     fn missing_embedded_binaries_returns_clear_arabic_error() {
         let dir = std::env::temp_dir().join(format!("pos_pg_test_{}", generate_random_hex(6)));
         let paths = RuntimePaths::from_roots(dir.join("cfg"), dir.join("data"));
@@ -372,7 +664,7 @@ mod tests {
         std::env::set_var("POS_PG_BIN_DIR", dir.join("no_such_bin"));
 
         let res = ManagedPostgres::start(&paths);
-        // Note: if system PATH happens to have initdb/pg_ctl, skip asserting failure.
+        // Note: if system PATH happens to have initdb/pg_ctl/psql, skip asserting failure.
         if let Err(msg) = res {
             assert!(msg.contains("PostgreSQL") || msg.contains("initdb"));
         }

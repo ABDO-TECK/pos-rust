@@ -1,18 +1,29 @@
 # حالة تقدم مراحل التحول (Phase Status)
 
 - **المستودع العام على GitHub:** https://github.com/ABDO-TECK/pos-rust
-- **الإصدار المنشور حالياً:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-beta.1
+- **الإصدار المنشور حالياً:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-beta.2
 - **المسار المحلي:** `c:\xampp\htdocs\pos-rust`
 - **القناة الحالية:** `beta`
-- **الإصدار الحالي:** `0.1.0-beta.1`
-- **المرحلة المكتملة:** المرحلة 9 من 10 — **إطلاق مسار Beta** (مثبّت Inno Setup 6 الشامل بدون متطلبات مسبقة، PostgreSQL 16.9 مدمج ومضغوط، اختبارات E2E شاملة، وتحصين تشغيل Windows)
+- **الإصدار الحالي:** `0.1.0-beta.2`
+- **المرحلة المكتملة:** المرحلة 9 — مسار **Beta** (`v0.1.0-beta.2`: إصلاح تعليق تشغيل PostgreSQL المدمج على Windows، استرداد العمليات اليتيمة، إصلاح سباق تهيئة جسر الواجهة، الدستور الهندسي والمهارات الست، بوابات الأمان والضغط، وتحديثات Binary Delta + Full Setup)
 
 ---
 
 ## سجل المراحل
 
-### المرحلة 9 — `v0.1.0-beta.1` (الحالية)
-- **الحالة:** ✅ تم الإعداد المحلي — قيد التحقق والنشر على GitHub Actions
+### المرحلة 9 (تحديث `v0.1.0-beta.2` — الحالية)
+- **المشكلة (Issue #2):** تعليق `POS Desktop v0.1.0-beta.1` على شاشة البداية عند رسالة **"جاري تشغيل قاعدة البيانات PostgreSQL..."** في Windows.
+- **ما تم تنفيذه:**
+  - **إصلاح تعليق مقابض الأنابيب (`pg_ctl` Pipe Inheritance Deadlock)** في `crates/pos-runtime/src/postgres.rs`: استبدال `Command::output()` بـ `Stdio::null()` (وملف سجل `initdb.log` لـ `initdb`) مع `wait_child_with_timeout` لكل عملية (`initdb`, `pg_ctl status/start/stop`, `psql`).
+  - **استرداد العمليات اليتيمة و`postmaster.pid` التالف:** إعادة استخدام الخادم المدمج الحي عبر منفذ `postmaster.pid` أو إيقافه بأمان قبل بدء خادم جديد.
+  - **تحصين أمني:** إخفاء كلمات المرور في مقتطفات السجل (`[REDACTED]`)، التحقق الصارم من معرّفات PostgreSQL، والتحقق الصارم من جاهزية `pos_db`.
+  - **إصلاح سباق الواجهة الرئيسية:** انتظار `api_base_url` في `frontend/src/runtime/bridge.ts` وحلّه كاحتياط داخل `frontend/src/api/axios.ts`، وإصلاح ملاحة `recovery.html` في `src-tauri/src/lib.rs`.
+  - **اختبار ضغط فعلي على Windows:** إضافة `pos-cli smoke-embedded --cycles=3` وتشغيله عبر `scripts/smoke-embedded-postgres.ps1` مع مؤقت مراقبة `150s` (إقلاع بارد + استرداد عملية يتيمة + تنظيف `postmaster.pid` تالف + 3 دورات تشغيل/إيقاف متتالية).
+  - **اعتماد الدستور الهندسي (Issue #1):** `AGENTS.md`, `CLAUDE.md`, `docs/ENGINEERING_CONSTITUTION.md`, قوالب Issues، 6 مهارات `.agents/skills/`, `deny.toml`, ترقية `react-router-dom` إلى `^7.18.8`, `security_baseline.rs`, `stress_baseline.rs`, وخط أنابيب **Binary Delta (`xdelta3`) + Full Setup**.
+
+### المرحلة 9 (`v0.1.0-beta.1`)
+- **الإصدار المنشور:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-beta.1
+- **الحالة:** ✅ منشور (تم استبداله بإصلاح الإقلاع في `v0.1.0-beta.2`)
 - **ما تم تنفيذه:**
   - رفع الإصدار إلى `0.1.0-beta.1` عبر جميع الملفات الخمسة وتحديث قناة `bridge.ts` واختبارات `pos-core`/`pos-server`.
   - تحسين حجم ملفات release في `Cargo.toml` (`opt-level = "s"`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`, `panic = "abort"`) وإزالة التبعيات غير المستخدمة من `pos-core`.

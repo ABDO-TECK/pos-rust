@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pos_core::{detect_channel, APP_VERSION};
 use pos_db::{
@@ -11,7 +11,7 @@ use pos_db::{
     process_next_job, reset_password_by_email, run_migrations, seed_defaults, verify_database,
     DbConfig,
 };
-use pos_runtime::{PostgresMode, QzSigner, RuntimePaths};
+use pos_runtime::{ManagedPostgres, PostgresMode, QzSigner, RuntimePaths};
 use pos_server::{build_router_with_spa, serve_router, AppState, ServerConfig};
 use serde::Deserialize;
 
@@ -409,11 +409,144 @@ async fn main() -> ExitCode {
             pool.close().await;
             ExitCode::SUCCESS
         }
+        "smoke-embedded" => {
+            let root = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--root="))
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    std::env::temp_dir().join(format!("pos-smoke-embedded-{}", std::process::id()))
+                });
+            let cycles: usize = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--cycles="))
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or(3);
+
+            match run_smoke_embedded(root, cycles).await {
+                Ok(report) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report).expect("serialize smoke report")
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("Embedded PostgreSQL smoke test failed: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         other => {
             eprintln!(
-                "Unknown command: {other}. Available: version, status, migrate, seed, initialize-admin, reset-password, verify-db, process-jobs, serve"
+                "Unknown command: {other}. Available: version, status, migrate, seed, initialize-admin, reset-password, verify-db, process-jobs, serve, smoke-embedded"
             );
             ExitCode::from(2)
         }
     }
+}
+
+async fn run_smoke_embedded(root: PathBuf, cycles: usize) -> Result<serde_json::Value, String> {
+    std::env::remove_var("DATABASE_URL");
+    let start = Instant::now();
+    let paths = RuntimePaths::from_roots(root.join("cfg"), root.join("data"));
+    paths
+        .ensure_dirs()
+        .map_err(|err| format!("ensure_dirs failed: {err}"))?;
+
+    // 1. Cold start + full bootstrap (initdb -> pos_db -> migrate -> seed -> admin -> jobs)
+    let mut pg1 = ManagedPostgres::start(&paths)?;
+    if *pg1.mode() != PostgresMode::Embedded {
+        return Err(format!("expected embedded mode, got {:?}", pg1.mode()));
+    }
+    let port1 = pg1.port().ok_or("missing embedded port on cold start")?;
+    let pool1 = connect_pool(&DbConfig::new(pg1.database_url().to_string()))
+        .await
+        .map_err(|err| format!("cold connect failed: {err}"))?;
+    run_migrations(&pool1)
+        .await
+        .map_err(|err| format!("migrate failed: {err}"))?;
+    seed_defaults(&pool1)
+        .await
+        .map_err(|err| format!("seed failed: {err}"))?;
+    let admin = ensure_initial_admin(&pool1)
+        .await
+        .map_err(|err| format!("initialize-admin failed: {err}"))?;
+    if !admin.created {
+        return Err("expected initial admin to be created on cold start".to_string());
+    }
+    let report1 = verify_database(&pool1)
+        .await
+        .map_err(|err| format!("verify-db failed: {err}"))?;
+    if !report1.ok {
+        return Err(format!("verify-db reported errors: {report1:?}"));
+    }
+    let _ = process_all_pending(&pool1, 20)
+        .await
+        .map_err(|err| format!("process-jobs failed: {err}"))?;
+    pool1.close().await;
+
+    // 2. Live orphan recovery: start a second handle while pg1 is still alive (no shutdown).
+    let mut pg2 = ManagedPostgres::start(&paths)?;
+    let port2 = pg2
+        .port()
+        .ok_or("missing embedded port on orphan recovery")?;
+    let pool2 = connect_pool(&DbConfig::new(pg2.database_url().to_string()))
+        .await
+        .map_err(|err| format!("orphan recovery connect failed: {err}"))?;
+    let report2 = verify_database(&pool2)
+        .await
+        .map_err(|err| format!("orphan recovery verify-db failed: {err}"))?;
+    if !report2.ok {
+        return Err(format!("orphan recovery verify-db failed: {report2:?}"));
+    }
+    pool2.close().await;
+    // pg2 now owns the live embedded server; forget pg1 so we shut down exactly once.
+    std::mem::forget(pg1);
+    pg2.shutdown();
+
+    // 3. Stale postmaster.pid recovery.
+    let pid_file = paths.pgdata_dir.join("postmaster.pid");
+    std::fs::write(&pid_file, "999999\nfake\n0\n54321\n\n127.0.0.1\n\nready\n")
+        .map_err(|err| format!("write stale postmaster.pid failed: {err}"))?;
+    let mut pg3 = ManagedPostgres::start(&paths)?;
+    let pool3 = connect_pool(&DbConfig::new(pg3.database_url().to_string()))
+        .await
+        .map_err(|err| format!("stale pid connect failed: {err}"))?;
+    let report3 = verify_database(&pool3)
+        .await
+        .map_err(|err| format!("stale pid verify-db failed: {err}"))?;
+    if !report3.ok {
+        return Err(format!("stale pid verify-db failed: {report3:?}"));
+    }
+    pool3.close().await;
+    pg3.shutdown();
+
+    // 4. Repeated start/verify/stop stress cycles.
+    for cycle in 1..=cycles {
+        let mut pg = ManagedPostgres::start(&paths)
+            .map_err(|err| format!("stress cycle {cycle} start failed: {err}"))?;
+        let pool = connect_pool(&DbConfig::new(pg.database_url().to_string()))
+            .await
+            .map_err(|err| format!("stress cycle {cycle} connect failed: {err}"))?;
+        let rep = verify_database(&pool)
+            .await
+            .map_err(|err| format!("stress cycle {cycle} verify-db failed: {err}"))?;
+        pool.close().await;
+        pg.shutdown();
+        if !rep.ok {
+            return Err(format!("stress cycle {cycle} verify-db not ok: {rep:?}"));
+        }
+    }
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "action": "smoke-embedded",
+        "cold_port": port1,
+        "orphan_recovery_port": port2,
+        "stale_pid_recovered": true,
+        "cycles": cycles,
+        "elapsed_ms": start.elapsed().as_millis(),
+    }))
 }

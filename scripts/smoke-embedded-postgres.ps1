@@ -1,5 +1,7 @@
 param(
-  [string]$StagingDir = "installer-staging"
+  [string]$StagingDir = "installer-staging",
+  [int]$TimeoutSeconds = 150,
+  [int]$Cycles = 3
 )
 
 Set-StrictMode -Version Latest
@@ -21,70 +23,64 @@ foreach ($p in @(
 }
 
 $workDir = Join-Path ([System.IO.Path]::GetTempPath()) ("pos-pg-smoke-" + [guid]::NewGuid().ToString("N"))
-$pgData = Join-Path $workDir "pgdata"
-$pgLog = Join-Path $workDir "postgres.log"
-$pwFile = Join-Path $workDir "pg.pw"
-$password = "SmokeTestPg!2026"
-$user = "pos_app"
-$dbName = "pos_db"
-
 New-Item -ItemType Directory -Force -Path $workDir | Out-Null
-[System.IO.File]::WriteAllText($pwFile, "$password`n", [System.Text.Encoding]::ASCII)
 
-# Pick a free loopback port
-$listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
-$listener.Start()
-$port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
-$listener.Stop()
-
-$started = $false
 $prevDbUrl = $env:DATABASE_URL
-$prevPgPw = $env:PGPASSWORD
+$prevPgBin = $env:POS_PG_BIN_DIR
+
 try {
-  Write-Host "1/6 initdb (UTF8, --no-locale, scram-sha-256)..."
-  & (Join-Path $pgBin "initdb.exe") -D $pgData -U $user --pwfile $pwFile --encoding=UTF8 --no-locale --auth=scram-sha-256
-  if ($LASTEXITCODE -ne 0) { throw "initdb failed with exit code $LASTEXITCODE" }
-  Remove-Item -Path $pwFile -Force -ErrorAction SilentlyContinue
-
-  Write-Host "2/6 pg_ctl start on 127.0.0.1:$port..."
-  $opts = "-h 127.0.0.1 -p $port -c listen_addresses=127.0.0.1"
-  & (Join-Path $pgBin "pg_ctl.exe") -D $pgData -l $pgLog -o $opts -w start
-  if ($LASTEXITCODE -ne 0) {
-    if (Test-Path $pgLog) { Get-Content $pgLog | Write-Host }
-    throw "pg_ctl start failed with exit code $LASTEXITCODE"
-  }
-  $started = $true
-
-  Write-Host "3/6 Creating database '$dbName'..."
-  $env:PGPASSWORD = $password
-  & (Join-Path $pgBin "psql.exe") -h 127.0.0.1 -p $port -U $user -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE `"$dbName`";"
-  if ($LASTEXITCODE -ne 0) { throw "CREATE DATABASE failed with exit code $LASTEXITCODE" }
-
-  Write-Host "4/6 Running pos-cli migrate + seed + initialize-admin..."
-  $env:DATABASE_URL = "postgres://${user}:${password}@127.0.0.1:${port}/${dbName}"
+  Write-Host "1/3 Checking pos-cli version and status..."
   & $posCli version
   if ($LASTEXITCODE -ne 0) { throw "pos-cli version failed" }
-  & $posCli migrate
-  if ($LASTEXITCODE -ne 0) { throw "pos-cli migrate failed (check pg_trgm.dll and migrations)" }
-  & $posCli seed
-  if ($LASTEXITCODE -ne 0) { throw "pos-cli seed failed" }
-  & $posCli initialize-admin
-  if ($LASTEXITCODE -ne 0) { throw "pos-cli initialize-admin failed" }
+  & $posCli status
+  if ($LASTEXITCODE -ne 0) { throw "pos-cli status failed" }
 
-  Write-Host "5/6 Verifying schema and processing maintenance jobs..."
-  & $posCli verify-db
-  if ($LASTEXITCODE -ne 0) { throw "pos-cli verify-db failed" }
-  & $posCli process-jobs
-  if ($LASTEXITCODE -ne 0) { throw "pos-cli process-jobs failed" }
+  Write-Host "2/3 Running Rust ManagedPostgres smoke-embedded (cold start, orphan recovery, stale PID, $Cycles cycles, watchdog=${TimeoutSeconds}s)..."
+  $env:DATABASE_URL = ""
+  $env:POS_PG_BIN_DIR = $pgBin
 
-  Write-Host "6/6 Embedded trimmed PostgreSQL 16 smoke test PASSED!"
-} finally {
-  if ($started) {
-    Write-Host "Stopping temporary embedded PostgreSQL..."
-    & (Join-Path $pgBin "pg_ctl.exe") -D $pgData -m fast -w stop | Out-Null
+  $psi = [System.Diagnostics.ProcessStartInfo]::new()
+  $psi.FileName = $posCli
+  $psi.Arguments = "smoke-embedded --root=`"$workDir`" --cycles=$Cycles"
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+
+  $proc = [System.Diagnostics.Process]::Start($psi)
+  $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+  $stderrTask = $proc.StandardError.ReadToEndAsync()
+
+  if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
+    try { $proc.Kill($true) } catch { try { $proc.Kill() } catch {} }
+    throw "WATCHDOG TIMEOUT: pos-cli smoke-embedded hung for over ${TimeoutSeconds}s!"
   }
+
+  $stdout = $stdoutTask.GetAwaiter().GetResult()
+  $stderr = $stderrTask.GetAwaiter().GetResult()
+  if ($stdout) { Write-Host $stdout }
+  if ($stderr) { Write-Host $stderr }
+
+  if ($proc.ExitCode -ne 0) {
+    $pgLog = Join-Path $workDir "data\logs\postgres.log"
+    if (Test-Path $pgLog) {
+      Write-Host "=== postgres.log ==="
+      Get-Content $pgLog | Write-Host
+    }
+    throw "pos-cli smoke-embedded failed with exit code $($proc.ExitCode)"
+  }
+
+  Write-Host "3/3 Embedded PostgreSQL 16 ManagedPostgres smoke & stress test PASSED!"
+} finally {
   $env:DATABASE_URL = $prevDbUrl
-  $env:PGPASSWORD = $prevPgPw
+  $env:POS_PG_BIN_DIR = $prevPgBin
+  # Safety cleanup in case a test left postgres running on failure
+  $pgData = Join-Path $workDir "data\pgdata"
+  if (Test-Path (Join-Path $pgData "postmaster.pid")) {
+    try {
+      & (Join-Path $pgBin "pg_ctl.exe") -D $pgData -m immediate stop | Out-Null
+    } catch {}
+  }
   if (Test-Path $workDir) {
     Remove-Item -Path $workDir -Recurse -Force -ErrorAction SilentlyContinue
   }

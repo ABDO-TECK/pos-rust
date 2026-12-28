@@ -54,10 +54,32 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
   }
   return {
     api_base_url: '',
-    version: '0.1.0-beta.1',
+    version: '0.1.0-beta.2',
     channel: 'beta',
     runtime_mode: 'web',
   };
+}
+
+async function waitForDesktopApiBaseUrl(initial: RuntimeInfo): Promise<RuntimeInfo> {
+  if (initial.api_base_url) return initial;
+  const deadline = Date.now() + 60_000;
+  let latest = initial;
+  while (Date.now() < deadline) {
+    try {
+      const recovery = await invoke<unknown>('get_recovery_state');
+      if (recovery) {
+        return latest;
+      }
+      latest = await invoke<RuntimeInfo>('get_runtime_info');
+      if (latest.api_base_url) {
+        return latest;
+      }
+    } catch {
+      // Keep polling briefly while the Tauri runtime finishes bootstrap.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  return latest;
 }
 
 export async function fetchHealth(apiBaseUrl: string): Promise<HealthData> {
@@ -74,8 +96,12 @@ export async function fetchHealth(apiBaseUrl: string): Promise<HealthData> {
 }
 
 export async function initRuntimeBridge(): Promise<RuntimeInfo> {
-  const info = await getRuntimeInfo();
+  let info = await getRuntimeInfo();
   if (typeof window === 'undefined') return info;
+
+  if (isTauriRuntime() && !info.api_base_url) {
+    info = await waitForDesktopApiBaseUrl(info);
+  }
 
   if (info.api_base_url) {
     window.API_BASE_URL = info.api_base_url;
