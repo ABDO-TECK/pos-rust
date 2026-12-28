@@ -1,17 +1,28 @@
 # حالة تقدم مراحل التحول (Phase Status)
 
 - **المستودع العام على GitHub:** https://github.com/ABDO-TECK/pos-rust
-- **الإصدار المنشور حالياً:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-beta.2
+- **الإصدار المنشور حالياً:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-beta.3
 - **المسار المحلي:** `c:\xampp\htdocs\pos-rust`
 - **القناة الحالية:** `beta`
-- **الإصدار الحالي:** `0.1.0-beta.2`
-- **المرحلة المكتملة:** المرحلة 9 — مسار **Beta** (`v0.1.0-beta.2`: إصلاح تعليق تشغيل PostgreSQL المدمج على Windows، استرداد العمليات اليتيمة، إصلاح سباق تهيئة جسر الواجهة، الدستور الهندسي والمهارات الست، بوابات الأمان والضغط، وتحديثات Binary Delta + Full Setup)
+- **الإصدار الحالي:** `0.1.0-beta.3`
+- **المرحلة المكتملة:** المرحلة 9 — مسار **Beta** (`v0.1.0-beta.3`: إصلاح مصادقة وCSRF عبر نطاق Tauri، إعادة بناء شاشة تغيير كلمة المرور الإلزامي، استعادة System Tray وSingle Instance، الإغلاق والتنظيف الجراحي للخدمات، وBinary Delta + Full Setup)
 
 ---
 
 ## سجل المراحل
 
-### المرحلة 9 (تحديث `v0.1.0-beta.2` — الحالية)
+### المرحلة 9 (تحديث `v0.1.0-beta.3` — الحالية)
+- **المشكلة (Issue #3):** إعادة توجيه مستمرة لصفحة الدخول، خطأ `"رمز الحماية CSRF مفقود"`، تعطّل/رعشة شاشة تغيير كلمة المرور الإلزامي، غياب System Tray، وعدم تنظيف الخدمات بالكامل عند الإغلاق أو إزالة التثبيت.
+- **ما تم تنفيذه:**
+  - **مصادقة وCSRF لسطح المكتب Tauri:** تفعيل `X-XSRF-NONCE` + `X-XSRF-TOKEN` و`Authorization: Bearer` و`X-POS-REFRESH-TOKEN` **حصرياً** للأصل الموثوق `tauri.localhost` (مع بقاء المتصفحات/LAN محصورة بـ `HttpOnly` Cookies)، وحفظ التوكنات في ذاكرة عملية Rust فقط (`DesktopState`).
+  - **إعادة بناء شاشة تغيير كلمة المرور الإلزامي:** شاشة صلبة كاملة بدون spinner خلفي أو رعشة، بأيقونات `lucide-react` وأزرار إظهار كلمة المرور وقائمة تحقق حيّة مطابقة للخادم، مع إيقاف `SSELoader` و`OfflineSyncManager` أثناء `force_password_change === 1`.
+  - **استعادة System Tray وSingle Instance:** إضافة `tray-icon` و`tauri-plugin-single-instance` مع قائمة عربية (`فتح النظام` / `إغلاق النظام نهائياً`) وإخفاء النافذة للشريط عند الضغط على `X`.
+  - **التنظيف الجراحي للخدمات:** إلغاء `worker_handle` و`server_handle` وإيقاف `LanHttpsServer` و`PgPool` و`postgres.exe` عند الخروج، وإيقاف الخدمات جراحياً في `installer/pos-desktop.iss` عند الترقية وإزالة التثبيت دون لمس أي خادم PostgreSQL آخر.
+  - **اختبارات الأمان والضغط:** توسيع `security_baseline.rs` (أصول موثوقة vs مزيفة وتغيير كلمة المرور الإلزامي بدون Cookies) و`stress_baseline.rs` (انفجار 20 طلباً متزامناً بترويسات Tauri).
+
+### المرحلة 9 (تحديث `v0.1.0-beta.2`)
+- **الإصدار المنشور:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-beta.2
+- **الحالة:** ✅ منشور (تم التحديث في `v0.1.0-beta.3`)
 - **المشكلة (Issue #2):** تعليق `POS Desktop v0.1.0-beta.1` على شاشة البداية عند رسالة **"جاري تشغيل قاعدة البيانات PostgreSQL..."** في Windows.
 - **ما تم تنفيذه:**
   - **إصلاح تعليق مقابض الأنابيب (`pg_ctl` Pipe Inheritance Deadlock)** في `crates/pos-runtime/src/postgres.rs`: استبدال `Command::output()` بـ `Stdio::null()` (وملف سجل `initdb.log` لـ `initdb`) مع `wait_child_with_timeout` لكل عملية (`initdb`, `pg_ctl status/start/stop`, `psql`).

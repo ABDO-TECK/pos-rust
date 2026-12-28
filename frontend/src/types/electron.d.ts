@@ -44,6 +44,8 @@ interface Window {
   electronAPI?: ElectronAPI;
   posRuntime?: {
     getApiBaseUrl: () => Promise<string | null>;
+    setDesktopSession?: (accessToken: string, refreshToken: string) => Promise<boolean>;
+    getDesktopSession?: () => Promise<{ access_token: string; refresh_token: string } | null>;
     getDeltaCapability: () => Promise<{ capable: boolean; protocol: number }>;
     enableLanAccess: () => Promise<{
       enabled: boolean;

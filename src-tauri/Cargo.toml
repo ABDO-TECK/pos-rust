@@ -25,7 +25,8 @@ pos-runtime.workspace = true
 pos-server.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

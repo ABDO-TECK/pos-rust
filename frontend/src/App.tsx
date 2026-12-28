@@ -66,14 +66,14 @@ function PrivateRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, user, _hasHydrated } = useAuthStore()
   if (!_hasHydrated) return <PageLoader />
   if (!isAuthenticated) return <Navigate to="/login" replace />
-  if (user?.force_password_change === 1) return <PageLoader />
+  if (user?.force_password_change === 1) return <ForcePasswordChangeModal />
   return children
 }
 
 function AdminRoute({ children }: { children: React.ReactNode }) {
   const { user, _hasHydrated } = useAuthStore()
   if (!_hasHydrated) return <PageLoader />
-  if (user?.force_password_change === 1) return <PageLoader />
+  if (user?.force_password_change === 1) return <ForcePasswordChangeModal />
   return user?.role === 'admin' ? children : <Navigate to="/" replace />
 }
 
@@ -87,8 +87,8 @@ function SettingsLoader() {
 }
 
 function SSELoader() {
-  const { isAuthenticated } = useAuthStore()
-  useInventorySSE(isAuthenticated)
+  const { isAuthenticated, user } = useAuthStore()
+  useInventorySSE(isAuthenticated && user?.force_password_change !== 1)
   return null
 }
 
@@ -136,7 +136,6 @@ function AppShell() {
   return (
     <BrowserRouter>
       <NetworkAccessManager />
-      <ForcePasswordChangeModal />
       <ConfirmModal />
       <Toaster position="top-center" toastOptions={{ style: toastStyle }} />
       <ConflictResolutionDialog />

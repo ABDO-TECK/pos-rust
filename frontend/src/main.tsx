@@ -19,6 +19,7 @@ export function OfflineSyncManager() {
       !hasHydrated
       || !isAuthenticated
       || !user
+      || user.force_password_change === 1
       || user.id <= 0
       || !Number.isInteger(user.branch_id)
       || user.branch_id <= 0

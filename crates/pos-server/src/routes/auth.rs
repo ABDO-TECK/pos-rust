@@ -18,7 +18,7 @@ use serde_json::json;
 
 use crate::error::ApiError;
 use crate::middleware::auth::{extract_client_ip, extract_cookie, require_pool, AuthContext};
-use crate::middleware::csrf::sign_csrf_nonce;
+use crate::middleware::csrf::{is_trusted_tauri_desktop_origin, sign_csrf_nonce};
 use crate::state::AppState;
 
 /// Authenticated user JSON contract matching the React frontend (`auth.d.ts`).
@@ -109,13 +109,13 @@ pub async fn csrf_cookie(State(state): State<AppState>, headers: HeaderMap) -> R
 
     let nonce = generate_random_hex(32);
     let signature = sign_csrf_nonce(&state.config.csrf_secret, &nonce);
-    let mut response = (
-        StatusCode::OK,
-        Json(ApiResponse::success(
-            "CSRF cookie set",
-            json!({ "csrf_token": signature }),
-        )),
-    )
+    let mut data = json!({ "csrf_token": signature });
+    if is_trusted_tauri_desktop_origin(&headers) {
+        if let Some(obj) = data.as_object_mut() {
+            obj.insert("csrf_nonce".to_string(), json!(nonce));
+        }
+    }
+    let mut response = (StatusCode::OK, Json(ApiResponse::success("CSRF cookie set", data)))
         .into_response();
 
     append_cookie(
@@ -177,12 +177,16 @@ pub async fn login(
         create_refresh_token(pool, user.id, state.config.refresh_token_lifetime_secs).await?;
 
     let api_user = ApiUser::from(user.clone());
+    let mut data = json!({ "user": api_user });
+    if is_trusted_tauri_desktop_origin(&headers) {
+        if let Some(obj) = data.as_object_mut() {
+            obj.insert("access_token".to_string(), json!(access_token));
+            obj.insert("refresh_token".to_string(), json!(refresh_token));
+        }
+    }
     let mut response = (
         StatusCode::OK,
-        Json(ApiResponse::success(
-            "Login successful",
-            json!({ "user": api_user }),
-        )),
+        Json(ApiResponse::success("Login successful", data)),
     )
         .into_response();
 
@@ -218,8 +222,20 @@ pub async fn logout(
 ) -> Result<Response, ApiError> {
     let pool = require_pool(&state)?;
     delete_access_token(pool, &auth.access_token).await?;
-    if let Some(refresh_token) = extract_cookie(&headers, "pos_refresh_token") {
-        revoke_refresh_token(pool, &refresh_token).await?;
+    let refresh_token = extract_cookie(&headers, "pos_refresh_token").or_else(|| {
+        if is_trusted_tauri_desktop_origin(&headers) {
+            headers
+                .get("x-pos-refresh-token")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        } else {
+            None
+        }
+    });
+    if let Some(token) = refresh_token {
+        revoke_refresh_token(pool, &token).await?;
     }
 
     let mut response = (
@@ -254,7 +270,18 @@ pub async fn refresh(State(state): State<AppState>, headers: HeaderMap) -> Respo
         Ok(p) => p,
         Err(err) => return err.into_response(),
     };
-    let Some(refresh_token) = extract_cookie(&headers, "pos_refresh_token") else {
+    let Some(refresh_token) = extract_cookie(&headers, "pos_refresh_token").or_else(|| {
+        if is_trusted_tauri_desktop_origin(&headers) {
+            headers
+                .get("x-pos-refresh-token")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        } else {
+            None
+        }
+    }) else {
         return ApiError::unauthorized("No refresh token").into_response();
     };
 
@@ -276,12 +303,16 @@ pub async fn refresh(State(state): State<AppState>, headers: HeaderMap) -> Respo
             access_token,
             refresh_token,
         } => {
+            let mut data = json!({ "user": ApiUser::from(user) });
+            if is_trusted_tauri_desktop_origin(&headers) {
+                if let Some(obj) = data.as_object_mut() {
+                    obj.insert("access_token".to_string(), json!(access_token));
+                    obj.insert("refresh_token".to_string(), json!(refresh_token));
+                }
+            }
             let mut response = (
                 StatusCode::OK,
-                Json(ApiResponse::success(
-                    "Token refreshed",
-                    json!({ "user": ApiUser::from(user) }),
-                )),
+                Json(ApiResponse::success("Token refreshed", data)),
             )
                 .into_response();
             append_cookie(

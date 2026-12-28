@@ -535,3 +535,277 @@ async fn security_baseline_enforces_auth_csrf_rbac_tokens_sqli_and_validation() 
 
     cleanup_tables(&pool).await;
 }
+
+#[tokio::test]
+async fn security_tauri_desktop_header_auth_and_origin_isolation() {
+    let Some(cfg) = DbConfig::from_env() else {
+        return;
+    };
+    let pool = connect_pool(&cfg).await.expect("connect db");
+    let mut lock_conn = pool.acquire().await.expect("acquire lock conn");
+    sqlx::query("SELECT pg_advisory_lock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await
+        .expect("advisory lock");
+
+    run_migrations(&pool).await.expect("migrate");
+    seed_defaults(&pool).await.expect("seed");
+    cleanup_tables(&pool).await;
+
+    let email = "tauri_fpc@test.local";
+    let temp_pw = "TempPass!2026";
+    let new_pw = "NewStrong!2026";
+    let pw_hash = hash_password(temp_pw).expect("hash temp");
+    let user_id: i64 = sqlx::query_scalar(
+        "INSERT INTO users (name, email, password, role, branch_id, force_password_change)
+         VALUES ('مدير مؤقت', $1, $2, 'admin', 1, TRUE)
+         RETURNING id",
+    )
+    .bind(email)
+    .bind(&pw_hash)
+    .fetch_one(&pool)
+    .await
+    .expect("insert temp admin");
+
+    let server_cfg = ServerConfig {
+        csrf_secret: "tauri-desktop-csrf-secret-0123456789abcdef".to_string(),
+        token_lifetime_secs: 3600,
+        refresh_token_lifetime_secs: 86_400,
+        secure_cookies: false,
+        rate_limit_enabled: false,
+    };
+    let app = build_router(AppState::with_db(pool.clone(), server_cfg));
+
+    let tauri_origin = ("origin", "http://tauri.localhost");
+
+    // 1. Untrusted / spoofed origins MUST NOT receive csrf_nonce or tokens in JSON.
+    for spoofed in [
+        Some("https://evil.example"),
+        Some("http://tauri.localhost.evil.com"),
+        None,
+    ] {
+        let extra: Vec<(&str, &str)> = spoofed.into_iter().map(|o| ("origin", o)).collect();
+        let (st, _, csrf_bytes) =
+            send_request(&app, Method::GET, "/api/v1/csrf-cookie", None, None, &extra, None).await;
+        assert_eq!(st, StatusCode::OK);
+        let csrf_json: Value = serde_json::from_slice(&csrf_bytes).expect("csrf json");
+        assert!(csrf_json["data"].get("csrf_nonce").is_none());
+
+        let (st, _, login_bytes) = send_request(
+            &app,
+            Method::POST,
+            "/api/v1/login",
+            None,
+            None,
+            &extra,
+            Some(json!({ "email": email, "password": temp_pw })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let login_json: Value = serde_json::from_slice(&login_bytes).expect("login json");
+        assert!(login_json["data"].get("access_token").is_none());
+        assert!(login_json["data"].get("refresh_token").is_none());
+    }
+
+    // 2. Trusted Tauri desktop origin receives CSRF pair and tokens (zero cookies used).
+    let (st, _, csrf_bytes) = send_request(
+        &app,
+        Method::GET,
+        "/api/v1/csrf-cookie",
+        None,
+        None,
+        &[tauri_origin],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let csrf_json: Value = serde_json::from_slice(&csrf_bytes).expect("csrf json");
+    let csrf_sig = csrf_json["data"]["csrf_token"]
+        .as_str()
+        .expect("csrf_token")
+        .to_string();
+    let csrf_nonce = csrf_json["data"]["csrf_nonce"]
+        .as_str()
+        .expect("csrf_nonce")
+        .to_string();
+
+    let (st, _, login_bytes) = send_request(
+        &app,
+        Method::POST,
+        "/api/v1/login",
+        None,
+        None,
+        &[tauri_origin],
+        Some(json!({ "email": email, "password": temp_pw })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let login_json: Value = serde_json::from_slice(&login_bytes).expect("login json");
+    let access_token = login_json["data"]["access_token"]
+        .as_str()
+        .expect("access_token")
+        .to_string();
+    let refresh_token = login_json["data"]["refresh_token"]
+        .as_str()
+        .expect("refresh_token")
+        .to_string();
+    let bearer = format!("Bearer {access_token}");
+
+    // 3. Spoofed origin cannot use X-XSRF-NONCE or X-POS-REFRESH-TOKEN headers without cookies.
+    let (st, _, _) = send_request(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/users/{user_id}"),
+        None,
+        Some(&csrf_sig),
+        &[
+            ("origin", "http://tauri.localhost.evil.com"),
+            ("authorization", &bearer),
+            ("x-xsrf-nonce", &csrf_nonce),
+        ],
+        Some(json!({
+            "name": "مدير مؤقت",
+            "email": email,
+            "current_password": temp_pw,
+            "password": new_pw,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _, _) = send_request(
+        &app,
+        Method::POST,
+        "/api/v1/refresh",
+        None,
+        Some(&csrf_sig),
+        &[
+            ("origin", "https://evil.example"),
+            ("x-xsrf-nonce", &csrf_nonce),
+            ("x-pos-refresh-token", &refresh_token),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 4. Missing/forged X-XSRF-NONCE from trusted origin is still rejected with 403.
+    let (st, _, _) = send_request(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/users/{user_id}"),
+        None,
+        Some(&csrf_sig),
+        &[tauri_origin, ("authorization", &bearer)],
+        Some(json!({
+            "name": "مدير مؤقت",
+            "email": email,
+            "current_password": temp_pw,
+            "password": new_pw,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 5. Forced password change succeeds with zero cookies using Tauri desktop headers.
+    let (st, _, body_bytes) = send_request(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/users/{user_id}"),
+        None,
+        Some(&csrf_sig),
+        &[
+            tauri_origin,
+            ("authorization", &bearer),
+            ("x-xsrf-nonce", &csrf_nonce),
+        ],
+        Some(json!({
+            "name": "مدير مؤقت",
+            "email": email,
+            "current_password": temp_pw,
+            "password": new_pw,
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "forced pw change failed: {}",
+        String::from_utf8_lossy(&body_bytes)
+    );
+    let body_json: Value = serde_json::from_slice(&body_bytes).expect("update json");
+    assert_eq!(body_json["requires_reauthentication"], true);
+
+    // 6. Login with new password, refresh via header, and verify replay revokes family.
+    let (st, _, login2_bytes) = send_request(
+        &app,
+        Method::POST,
+        "/api/v1/login",
+        None,
+        None,
+        &[tauri_origin],
+        Some(json!({ "email": email, "password": new_pw })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let login2_json: Value = serde_json::from_slice(&login2_bytes).expect("login2 json");
+    let refresh2 = login2_json["data"]["refresh_token"]
+        .as_str()
+        .expect("refresh2")
+        .to_string();
+
+    let (st, _, rot_bytes) = send_request(
+        &app,
+        Method::POST,
+        "/api/v1/refresh",
+        None,
+        Some(&csrf_sig),
+        &[
+            tauri_origin,
+            ("x-xsrf-nonce", &csrf_nonce),
+            ("x-pos-refresh-token", &refresh2),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rot_json: Value = serde_json::from_slice(&rot_bytes).expect("rot json");
+    let rotated_access = rot_json["data"]["access_token"]
+        .as_str()
+        .expect("rotated access")
+        .to_string();
+
+    // Replay old refresh2 -> 401 and rotated_access must also be revoked.
+    let (st, _, _) = send_request(
+        &app,
+        Method::POST,
+        "/api/v1/refresh",
+        None,
+        Some(&csrf_sig),
+        &[
+            tauri_origin,
+            ("x-xsrf-nonce", &csrf_nonce),
+            ("x-pos-refresh-token", &refresh2),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    let (st, _, _) = send_request(
+        &app,
+        Method::GET,
+        "/api/v1/user",
+        None,
+        None,
+        &[
+            tauri_origin,
+            ("authorization", &format!("Bearer {rotated_access}")),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    cleanup_tables(&pool).await;
+}

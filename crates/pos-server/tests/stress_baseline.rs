@@ -383,3 +383,155 @@ async fn stress_baseline_concurrency_idempotency_and_read_burst() {
 
     cleanup_tables(&pool).await;
 }
+
+#[tokio::test]
+async fn stress_tauri_desktop_header_auth_burst() {
+    let Some(cfg) = DbConfig::from_env() else {
+        return;
+    };
+    let pool = connect_pool(&cfg).await.expect("connect db");
+    let mut lock_conn = pool.acquire().await.expect("acquire lock conn");
+    sqlx::query("SELECT pg_advisory_lock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await
+        .expect("advisory lock");
+
+    run_migrations(&pool).await.expect("migrate");
+    seed_defaults(&pool).await.expect("seed");
+    cleanup_tables(&pool).await;
+
+    let email = "stress_tauri@test.local";
+    let pw = "StressTauri!2026";
+    let hash = hash_password(pw).expect("hash");
+    sqlx::query(
+        "INSERT INTO users (name, email, password, role, branch_id, force_password_change)
+         VALUES ('مدير سطح المكتب', $1, $2, 'admin', 1, FALSE)",
+    )
+    .bind(email)
+    .bind(&hash)
+    .execute(&pool)
+    .await
+    .expect("insert user");
+
+    let server_cfg = ServerConfig {
+        csrf_secret: "stress-tauri-csrf-secret-0123456789abcdef".to_string(),
+        token_lifetime_secs: 3600,
+        refresh_token_lifetime_secs: 86_400,
+        secure_cookies: false,
+        rate_limit_enabled: false,
+    };
+    let app = build_router(AppState::with_db(pool.clone(), server_cfg));
+
+    let csrf_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/csrf-cookie")
+                .header("origin", "http://tauri.localhost")
+                .body(Body::empty())
+                .expect("csrf req"),
+        )
+        .await
+        .expect("csrf res");
+    assert_eq!(csrf_res.status(), StatusCode::OK);
+    let csrf_bytes = to_bytes(csrf_res.into_body(), 1024 * 64)
+        .await
+        .expect("csrf bytes");
+    let csrf_json: Value = serde_json::from_slice(&csrf_bytes).expect("csrf json");
+    let csrf_sig = csrf_json["data"]["csrf_token"]
+        .as_str()
+        .expect("sig")
+        .to_string();
+    let csrf_nonce = csrf_json["data"]["csrf_nonce"]
+        .as_str()
+        .expect("nonce")
+        .to_string();
+
+    let login_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/login")
+                .header("origin", "http://tauri.localhost")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "email": email, "password": pw }).to_string()))
+                .expect("login req"),
+        )
+        .await
+        .expect("login res");
+    assert_eq!(login_res.status(), StatusCode::OK);
+    let login_bytes = to_bytes(login_res.into_body(), 1024 * 64)
+        .await
+        .expect("login bytes");
+    let login_json: Value = serde_json::from_slice(&login_bytes).expect("login json");
+    let access_token = login_json["data"]["access_token"]
+        .as_str()
+        .expect("access_token")
+        .to_string();
+
+    let count = 20usize;
+    let barrier = Arc::new(Barrier::new(count));
+    let mut set = JoinSet::new();
+    let start = Instant::now();
+
+    for i in 0..count {
+        let app_c = app.clone();
+        let barrier_c = Arc::clone(&barrier);
+        let auth_hdr = format!("Bearer {access_token}");
+        let sig_c = csrf_sig.clone();
+        let nonce_c = csrf_nonce.clone();
+        set.spawn(async move {
+            barrier_c.wait().await;
+            let req = match i % 4 {
+                0 => Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/v1/user")
+                    .header("origin", "http://tauri.localhost")
+                    .header("authorization", auth_hdr)
+                    .body(Body::empty())
+                    .expect("req"),
+                1 => Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/v1/settings")
+                    .header("origin", "http://tauri.localhost")
+                    .header("authorization", auth_hdr)
+                    .body(Body::empty())
+                    .expect("req"),
+                2 => Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/v1/products")
+                    .header("origin", "http://tauri.localhost")
+                    .header("authorization", auth_hdr)
+                    .body(Body::empty())
+                    .expect("req"),
+                _ => Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/categories")
+                    .header("origin", "http://tauri.localhost")
+                    .header("authorization", auth_hdr)
+                    .header("x-xsrf-token", sig_c)
+                    .header("x-xsrf-nonce", nonce_c)
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({ "name": format!("قسم {i}") }).to_string()))
+                    .expect("req"),
+            };
+            app_c.oneshot(req).await.expect("res").status()
+        });
+    }
+
+    while let Some(res) = set.join_next().await {
+        let st = res.expect("join");
+        assert!(
+            st == StatusCode::OK || st == StatusCode::CREATED,
+            "unexpected desktop auth burst status: {st}"
+        );
+    }
+    assert!(
+        start.elapsed() < Duration::from_secs(15),
+        "desktop header auth burst exceeded 15s SLO"
+    );
+
+    cleanup_tables(&pool).await;
+}

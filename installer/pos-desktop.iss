@@ -1,5 +1,5 @@
 ﻿#ifndef MyAppVersion
-  #define MyAppVersion "0.1.0-beta.2"
+  #define MyAppVersion "0.1.0-beta.3"
 #endif
 #ifndef StagingDir
   #define StagingDir "..\installer-staging"
@@ -125,4 +125,73 @@ begin
     Result := False;
     Exit;
   end;
+end;
+
+function IsNumericString(const S: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := (Length(S) > 0);
+  for I := 1 to Length(S) do
+  begin
+    if (S[I] < '0') or (S[I] > '9') then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
+end;
+
+procedure StopRunningPosServices(const AppDir: String);
+var
+  ResultCode: Integer;
+  PgCtlPath: String;
+  PgDataDir: String;
+  PidFile: String;
+  TaskKillPath: String;
+  Lines: TArrayOfString;
+  PidStr: String;
+begin
+  TaskKillPath := ExpandConstant('{sys}\taskkill.exe');
+  PgDataDir := ExpandConstant('{commonappdata}\POS System\pgdata');
+  PidFile := PgDataDir + '\postmaster.pid';
+  PgCtlPath := AppDir + '\runtime\postgres\bin\pg_ctl.exe';
+
+  { 1. Stop tray-hidden POS Desktop and CLI processes first }
+  Exec(TaskKillPath, '/F /T /IM pos-desktop.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(TaskKillPath, '/F /T /IM pos-cli.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(500);
+
+  { 2. Gracefully stop ONLY POS Desktop embedded PostgreSQL }
+  if FileExists(PgCtlPath) and FileExists(PidFile) then
+  begin
+    Exec(PgCtlPath, '-D "' + PgDataDir + '" -m fast -t 10 -w stop', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Sleep(500);
+  end;
+
+  { 3. Surgical fallback: if postmaster.pid still remains, stop strictly that PID }
+  if FileExists(PidFile) then
+  begin
+    if LoadStringsFromFile(PidFile, Lines) and (GetArrayLength(Lines) > 0) then
+    begin
+      PidStr := Trim(Lines[0]);
+      if IsNumericString(PidStr) then
+      begin
+        Exec(TaskKillPath, '/F /T /PID ' + PidStr, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+        Sleep(500);
+      end;
+    end;
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopRunningPosServices(ExpandConstant('{app}'));
+  Result := '';
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  StopRunningPosServices(ExpandConstant('{app}'));
+  Result := True;
 end;

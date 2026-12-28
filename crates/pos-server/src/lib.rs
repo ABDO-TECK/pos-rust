@@ -99,6 +99,8 @@ pub fn build_router_with_spa(state: AppState, static_dir: Option<PathBuf>) -> Ro
             ACCEPT,
             CACHE_CONTROL,
             HeaderName::from_static("x-xsrf-token"),
+            HeaderName::from_static("x-xsrf-nonce"),
+            HeaderName::from_static("x-pos-refresh-token"),
             HeaderName::from_static("x-pos-delta-handoff"),
         ])
         .allow_credentials(true);

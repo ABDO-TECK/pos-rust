@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,8 +20,11 @@ use pos_server::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tauri::{AppHandle, Manager, RunEvent, State};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
 use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
 
 const DEFAULT_LAN_PORT: u16 = 8443;
 
@@ -68,18 +72,29 @@ pub struct FactoryResetPayload {
     pub confirmation_token: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopSession {
+    pub access_token: String,
+    pub refresh_token: String,
+}
+
 #[derive(Clone)]
 pub struct DesktopState {
     pub paths: RuntimePaths,
     pub runtime_info: Arc<Mutex<RuntimeInfo>>,
     pub startup_status: Arc<std::sync::Mutex<StartupStatus>>,
     pub recovery_state: Arc<std::sync::Mutex<Option<RecoveryState>>>,
+    pub desktop_session: Arc<Mutex<Option<DesktopSession>>>,
     pub postgres: Arc<Mutex<Option<ManagedPostgres>>>,
     pub pool: Arc<Mutex<Option<PgPool>>>,
     pub server_state: Arc<Mutex<Option<AppState>>>,
+    pub server_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
+    pub worker_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
     pub lan_server: Arc<Mutex<Option<LanHttpsServer>>>,
     pub qz_signer: Arc<Mutex<Option<Arc<QzSigner>>>>,
     pub initial_admin: Arc<Mutex<Option<InitialAdminResult>>>,
+    pub allow_exit: Arc<AtomicBool>,
+    pub shutdown_done: Arc<AtomicBool>,
 }
 
 impl DesktopState {
@@ -98,12 +113,17 @@ impl DesktopState {
                 message: "جاري التهيئة...".to_string(),
             })),
             recovery_state: Arc::new(std::sync::Mutex::new(None)),
+            desktop_session: Arc::new(Mutex::new(None)),
             postgres: Arc::new(Mutex::new(None)),
             pool: Arc::new(Mutex::new(None)),
             server_state: Arc::new(Mutex::new(None)),
+            server_handle: Arc::new(Mutex::new(None)),
+            worker_handle: Arc::new(Mutex::new(None)),
             lan_server: Arc::new(Mutex::new(None)),
             qz_signer: Arc::new(Mutex::new(None)),
             initial_admin: Arc::new(Mutex::new(None)),
+            allow_exit: Arc::new(AtomicBool::new(false)),
+            shutdown_done: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -186,14 +206,14 @@ async fn bootstrap_runtime(desktop: DesktopState) -> Result<String, (String, Str
         qz_signer,
     );
     let bind_addr: SocketAddr = "127.0.0.1:0".parse().expect("valid loopback");
-    let (local_addr, _handle) = start_server(bind_addr, app_state.clone())
+    let (local_addr, server_handle) = start_server(bind_addr, app_state.clone())
         .await
         .map_err(|err| ("server".to_string(), err.to_string()))?;
     let api_base_url = format!("http://{local_addr}");
 
-    // Spawn lightweight background job worker.
+    // Spawn lightweight background job worker and keep handle for clean exit.
     let worker_pool = pool.clone();
-    tokio::spawn(async move {
+    let worker_handle = tokio::spawn(async move {
         loop {
             match process_next_job(&worker_pool).await {
                 Ok(outcome) if outcome.processed => {}
@@ -202,6 +222,12 @@ async fn bootstrap_runtime(desktop: DesktopState) -> Result<String, (String, Str
         }
     });
 
+    if let Some(prev) = desktop.server_handle.lock().await.replace(server_handle) {
+        prev.abort();
+    }
+    if let Some(prev) = desktop.worker_handle.lock().await.replace(worker_handle) {
+        prev.abort();
+    }
     *desktop.pool.lock().await = Some(pool);
     *desktop.server_state.lock().await = Some(app_state);
     *desktop.runtime_info.lock().await = RuntimeInfo {
@@ -231,9 +257,113 @@ fn reveal_main_and_close_splash(app: &AppHandle, show_recovery: bool) {
     }
 }
 
+fn show_and_focus_main(app: &AppHandle) {
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.unminimize();
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+    }
+}
+
+async fn shutdown_all_services(state: &DesktopState) {
+    if state.shutdown_done.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(worker) = state.worker_handle.lock().await.take() {
+        worker.abort();
+    }
+    if let Some(server) = state.server_handle.lock().await.take() {
+        server.abort();
+    }
+    if let Some(lan) = state.lan_server.lock().await.take() {
+        lan.stop().await;
+    }
+    if let Some(pool) = state.pool.lock().await.take() {
+        let _ = tokio::time::timeout(Duration::from_secs(3), pool.close()).await;
+    }
+    if let Some(mut pg) = state.postgres.lock().await.take() {
+        pg.shutdown();
+    }
+    *state.desktop_session.lock().await = None;
+}
+
+fn setup_system_tray(app: &AppHandle, state: DesktopState) -> tauri::Result<()> {
+    let open_item = MenuItem::with_id(app, "tray_open", "فتح النظام", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let quit_item =
+        MenuItem::with_id(app, "tray_quit", "إغلاق النظام نهائياً", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open_item, &separator, &quit_item])?;
+
+    let mut builder = TrayIconBuilder::with_id("pos-desktop-tray")
+        .menu(&menu)
+        .tooltip("نظام نقاط البيع - POS Desktop")
+        .show_menu_on_left_click(false)
+        .on_menu_event(move |app, event| match event.id().as_ref() {
+            "tray_open" => show_and_focus_main(app),
+            "tray_quit" => {
+                let exit_state = state.clone();
+                let exit_app = app.clone();
+                exit_state.allow_exit.store(true, Ordering::SeqCst);
+                tauri::async_runtime::spawn(async move {
+                    shutdown_all_services(&exit_state).await;
+                    exit_app.exit(0);
+                });
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+            | TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => show_and_focus_main(tray.app_handle()),
+            _ => {}
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+
+    let _ = builder.build(app)?;
+    Ok(())
+}
+
 #[tauri::command]
 fn get_app_version() -> &'static str {
     APP_VERSION
+}
+
+#[tauri::command]
+async fn set_desktop_session(
+    state: State<'_, DesktopState>,
+    access_token: String,
+    refresh_token: String,
+) -> Result<bool, String> {
+    if access_token.trim().is_empty() {
+        return Err("Invalid desktop access token".to_string());
+    }
+    *state.desktop_session.lock().await = Some(DesktopSession {
+        access_token,
+        refresh_token,
+    });
+    Ok(true)
+}
+
+#[tauri::command]
+async fn get_desktop_session(
+    state: State<'_, DesktopState>,
+) -> Result<Option<DesktopSession>, String> {
+    Ok(state.desktop_session.lock().await.clone())
+}
+
+#[tauri::command]
+async fn clear_desktop_session(state: State<'_, DesktopState>) -> Result<bool, String> {
+    *state.desktop_session.lock().await = None;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -549,9 +679,26 @@ pub fn run() {
     let desktop_state = DesktopState::new(paths);
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            show_and_focus_main(app);
+        }))
         .manage(desktop_state.clone())
+        .on_window_event({
+            let state = desktop_state.clone();
+            move |window, event| {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    if window.label() == "main" && !state.allow_exit.load(Ordering::SeqCst) {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
         .setup(move |app| {
             let handle = app.handle().clone();
+            if let Err(err) = setup_system_tray(&handle, desktop_state.clone()) {
+                tracing::warn!("Failed to initialize system tray: {err}");
+            }
             let boot_state = desktop_state.clone();
             tauri::async_runtime::spawn(async move {
                 match run_bootstrap(boot_state.clone()).await {
@@ -570,6 +717,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_app_version,
+            set_desktop_session,
+            get_desktop_session,
+            clear_desktop_session,
             get_runtime_info,
             get_startup_status,
             get_recovery_state,
@@ -593,19 +743,17 @@ pub fn run() {
         .expect("error while building POS Desktop");
 
     app.run(|handle, event| {
-        if let RunEvent::Exit = event {
-            let state = handle.state::<DesktopState>().inner().clone();
-            tauri::async_runtime::block_on(async move {
-                if let Some(lan) = state.lan_server.lock().await.take() {
-                    lan.stop().await;
+        let state = handle.state::<DesktopState>().inner().clone();
+        match event {
+            RunEvent::ExitRequested { api, .. } => {
+                if !state.allow_exit.load(Ordering::SeqCst) {
+                    api.prevent_exit();
                 }
-                if let Some(pool) = state.pool.lock().await.take() {
-                    pool.close().await;
-                }
-                if let Some(mut pg) = state.postgres.lock().await.take() {
-                    pg.shutdown();
-                }
-            });
+            }
+            RunEvent::Exit => {
+                tauri::async_runtime::block_on(shutdown_all_services(&state));
+            }
+            _ => {}
         }
     });
 }

@@ -1,10 +1,16 @@
 import { invoke } from '@tauri-apps/api/core';
+import { clearDesktopAuthState, setDesktopTokens } from '../api/axios';
 
 export interface RuntimeInfo {
   api_base_url: string;
   version: string;
   channel: string;
   runtime_mode: string;
+}
+
+interface DesktopSession {
+  access_token: string;
+  refresh_token: string;
 }
 
 export interface HealthData {
@@ -54,7 +60,7 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
   }
   return {
     api_base_url: '',
-    version: '0.1.0-beta.2',
+    version: '0.1.0-beta.3',
     channel: 'beta',
     runtime_mode: 'web',
   };
@@ -108,12 +114,25 @@ export async function initRuntimeBridge(): Promise<RuntimeInfo> {
   }
 
   if (isTauriRuntime()) {
+    try {
+      const session = await invoke<DesktopSession | null>('get_desktop_session');
+      if (session?.access_token) {
+        setDesktopTokens(session.access_token, session.refresh_token);
+      }
+    } catch {
+      // No active desktop session yet.
+    }
+
     if (!window.posRuntime) {
       window.posRuntime = {
         getApiBaseUrl: async () => {
           const latest = await invoke<RuntimeInfo>('get_runtime_info');
           return latest.api_base_url || null;
         },
+        setDesktopSession: async (accessToken: string, refreshToken: string) =>
+          invoke<boolean>('set_desktop_session', { accessToken, refreshToken }),
+        getDesktopSession: async () =>
+          invoke<DesktopSession | null>('get_desktop_session'),
         getDeltaCapability: async () => ({ capable: false, protocol: 1 }),
         enableLanAccess: async () => invoke('enable_lan_access'),
         disableLanAccess: async () => invoke('disable_lan_access'),
@@ -148,7 +167,15 @@ export async function initRuntimeBridge(): Promise<RuntimeInfo> {
           },
         },
         auth: {
-          clearSession: async () => ({ success: true }),
+          clearSession: async () => {
+            clearDesktopAuthState();
+            try {
+              await invoke<boolean>('clear_desktop_session');
+              return { success: true };
+            } catch (err) {
+              return { success: false, error: String(err) };
+            }
+          },
           recoverPassword: async (payload: { email: string; password: string }) => {
             try {
               await invoke<boolean>('recover_password', { payload });

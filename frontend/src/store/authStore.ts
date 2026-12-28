@@ -1,30 +1,35 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { login as loginApi, logout as logoutApi, getCsrfCookie, getMe } from '../api/endpoints'
-import { setCsrfSignature } from '../api/axios'
+import {
+  clearDesktopAuthState,
+  registerForcePasswordChangeHandler,
+  setCsrfPair,
+  setDesktopTokens,
+} from '../api/axios'
 
 interface User {
-  id: number;
-  name: string;
-  email: string;
-  role: string;
-  branch_id: number;
-  force_password_change?: number;
+  id: number
+  name: string
+  email: string
+  role: string
+  branch_id: number
+  force_password_change?: number
 }
 
 interface AuthState {
-  user: User | null;
-  token: string | null;
-  isAuthenticated: boolean;
-  _hasHydrated: boolean;
-  sessionRefreshRequired: boolean;
-  setHasHydrated: (val: boolean) => void;
-  setSessionRefreshRequired: (val: boolean) => void;
-  login: (email: string, password: string) => Promise<User>;
-  refreshSession: () => Promise<void>;
-  logout: () => Promise<void>;
-  requireReauthentication: () => Promise<void>;
-  setUser: (user: User | null) => void;
+  user: User | null
+  token: string | null
+  isAuthenticated: boolean
+  _hasHydrated: boolean
+  sessionRefreshRequired: boolean
+  setHasHydrated: (val: boolean) => void
+  setSessionRefreshRequired: (val: boolean) => void
+  login: (email: string, password: string) => Promise<User>
+  refreshSession: () => Promise<void>
+  logout: () => Promise<void>
+  requireReauthentication: () => Promise<void>
+  setUser: (user: User | null) => void
 }
 
 async function clearOfflineCache(): Promise<void> {
@@ -51,13 +56,34 @@ const useAuthStore = create<AuthState>()(
       login: async (email, password) => {
         try {
           const csrfRes = await getCsrfCookie()
-          const sig = csrfRes?.data?.data?.csrf_token ?? null
-          setCsrfSignature(sig)
-        } catch(e) {}
+          const csrfData = csrfRes?.data?.data as
+            | { csrf_token?: string; csrf_nonce?: string }
+            | undefined
+          setCsrfPair(csrfData?.csrf_token ?? null, csrfData?.csrf_nonce ?? null)
+        } catch {
+          // Request interceptor will retry fetching CSRF before mutating requests.
+        }
         const res = await loginApi({ email, password })
-        const { user } = res.data.data as unknown as { user: User }
-        set({ user, token: null, isAuthenticated: true, sessionRefreshRequired: false })
-        return user
+        const payload = res.data.data as unknown as {
+          user: User
+          access_token?: string
+          refresh_token?: string
+        }
+        if (payload.access_token && payload.refresh_token) {
+          setDesktopTokens(payload.access_token, payload.refresh_token)
+          try {
+            await window.posRuntime?.setDesktopSession?.(payload.access_token, payload.refresh_token)
+          } catch (error) {
+            console.warn('Failed to persist desktop session in Rust memory', error)
+          }
+        }
+        set({
+          user: payload.user,
+          token: null,
+          isAuthenticated: true,
+          sessionRefreshRequired: false,
+        })
+        return payload.user
       },
 
       refreshSession: async () => {
@@ -66,12 +92,14 @@ const useAuthStore = create<AuthState>()(
           const user = res.data.data as unknown as User
           if (user) set({ user, isAuthenticated: true, sessionRefreshRequired: false })
         } catch (error: unknown) {
-          const response = (error as {
-            response?: {
-              status?: number;
-              data?: { errors?: Record<string, unknown> };
-            };
-          }).response
+          const response = (
+            error as {
+              response?: {
+                status?: number
+                data?: { errors?: Record<string, unknown> }
+              }
+            }
+          ).response
           const forcePasswordChange = response?.data?.errors?.force_password_change
 
           if (response?.status === 403 && forcePasswordChange) {
@@ -83,21 +111,29 @@ const useAuthStore = create<AuthState>()(
           }
 
           if (response?.status === 401) {
+            clearDesktopAuthState()
+            try {
+              await window.electronAPI?.auth?.clearSession?.()
+            } catch {
+              // Best-effort clear.
+            }
             await clearOfflineCache()
             set({ user: null, token: null, isAuthenticated: false, sessionRefreshRequired: false })
             return
           }
 
-          // Preserve the cached session on transient startup failures. The
-          // next authenticated request can still reconcile it through the
-          // normal API interceptor.
           console.warn('Failed to refresh authenticated session', error)
           set({ sessionRefreshRequired: false })
         }
       },
 
       logout: async () => {
-        try { await logoutApi() } catch (err) { }
+        try {
+          await logoutApi()
+        } catch {
+          // Proceed with local cleanup even if backend session was already revoked.
+        }
+        clearDesktopAuthState()
         try {
           await window.electronAPI?.auth?.clearSession?.()
         } catch (error) {
@@ -108,9 +144,17 @@ const useAuthStore = create<AuthState>()(
       },
 
       requireReauthentication: async () => {
+        clearDesktopAuthState()
+        try {
+          await window.electronAPI?.auth?.clearSession?.()
+        } catch {
+          // Best-effort clear.
+        }
         await clearOfflineCache()
         set({ user: null, token: null, isAuthenticated: false, sessionRefreshRequired: false })
-        window.location.assign('/login')
+        if (window.location.pathname !== '/login') {
+          window.location.assign('/login')
+        }
       },
 
       setUser: (user) => set({ user }),
@@ -122,8 +166,15 @@ const useAuthStore = create<AuthState>()(
         state?.setHasHydrated(true)
         state?.setSessionRefreshRequired(state.isAuthenticated)
       },
-    }
-  )
+    },
+  ),
 )
+
+registerForcePasswordChangeHandler(() => {
+  const current = useAuthStore.getState()
+  if (current.user && current.user.force_password_change !== 1) {
+    current.setUser({ ...current.user, force_password_change: 1 })
+  }
+})
 
 export default useAuthStore
