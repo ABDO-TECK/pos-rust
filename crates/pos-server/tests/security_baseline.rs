@@ -891,8 +891,7 @@ INSERT INTO `unknown_exploit_table` (`id`, `payload`) VALUES ('1', 'pwned');
     };
     let app = build_router(AppState::with_db(pool.clone(), server_cfg));
 
-    let (admin_cookie, admin_xsrf) =
-        login_user(&app, "sec_upd_admin@test.local", admin_pw).await;
+    let (admin_cookie, admin_xsrf) = login_user(&app, "sec_upd_admin@test.local", admin_pw).await;
     let (st, _, _) = send_json(
         &app,
         Method::POST,

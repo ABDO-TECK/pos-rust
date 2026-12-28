@@ -28,11 +28,11 @@ pub use auth::{
     rotate_refresh_token, AuthenticatedUser, RefreshRotation,
 };
 pub use backup::{export_sql_backup, factory_reset_database, restore_sql_backup, BACKUP_TABLES};
-pub use legacy_mysql_restore::{is_legacy_mysql_backup, restore_legacy_mysql_backup};
 pub use jobs::{
     dispatch_job, dispatch_job_unique, ensure_maintenance_jobs, find_job, process_all_pending,
     process_next_job, JobRecord, ProcessJobOutcome,
 };
+pub use legacy_mysql_restore::{is_legacy_mysql_backup, restore_legacy_mysql_backup};
 pub use loyalty::{
     earn_loyalty_points, get_loyalty_config, get_loyalty_history, redeem_loyalty_points,
     LoyaltyConfig, LoyaltyStatusResponse, LoyaltyTransactionRecord, RedeemLoyaltyParams,

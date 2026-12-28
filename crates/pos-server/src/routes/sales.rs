@@ -563,8 +563,8 @@ fn validate_sale_payload(
         max_money(),
     )?;
 
-    let customer_id = parse_opt_i64(payload.customer_id.as_ref(), "customer_id")?
-        .filter(|&id| id > 0);
+    let customer_id =
+        parse_opt_i64(payload.customer_id.as_ref(), "customer_id")?.filter(|&id| id > 0);
     let new_customer = match payload.new_customer {
         Some(nc) => {
             if customer_id.is_some() {

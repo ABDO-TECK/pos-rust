@@ -693,8 +693,7 @@ async fn beta_legacy_mysql_restore_crud_updates_and_logs_e2e() {
     seed_defaults(&pool).await.expect("seed");
     cleanup_beta_tables(&pool).await;
 
-    let temp_root =
-        std::env::temp_dir().join(format!("pos_beta4_e2e_{}", generate_random_hex(6)));
+    let temp_root = std::env::temp_dir().join(format!("pos_beta4_e2e_{}", generate_random_hex(6)));
     let runtime_paths = RuntimePaths::from_roots(temp_root.join("cfg"), temp_root.join("data"));
     runtime_paths.ensure_dirs().expect("ensure dirs");
 
@@ -857,7 +856,11 @@ INSERT INTO `permissions` (`id`, `name`) VALUES ('1', 'ignored.perm');
         })),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "string product create: {prod_res}");
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "string product create: {prod_res}"
+    );
     let str_prod_id = prod_res["data"]["id"].as_i64().expect("product id");
     assert_eq!(prod_res["data"]["category_id"], 10);
     assert_eq!(prod_res["data"]["units_per_box"], 12);
@@ -925,7 +928,11 @@ INSERT INTO `permissions` (`id`, `name`) VALUES ('1', 'ignored.perm');
         })),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "datetime-local expense: {exp_res}");
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "datetime-local expense: {exp_res}"
+    );
 
     let (status, _, branch_res) = send_json(
         &app,
@@ -936,7 +943,11 @@ INSERT INTO `permissions` (`id`, `name`) VALUES ('1', 'ignored.perm');
         Some(json!({ "name": "فرع ثاني", "is_active": 1 })),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "numeric bool branch: {branch_res}");
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "numeric bool branch: {branch_res}"
+    );
 
     let (status, _, new_user) = send_json(
         &app,
@@ -953,7 +964,11 @@ INSERT INTO `permissions` (`id`, `name`) VALUES ('1', 'ignored.perm');
         })),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "numeric bool user create: {new_user}");
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "numeric bool user create: {new_user}"
+    );
     let new_user_id = new_user["data"]["id"].as_i64().expect("new_user_id");
 
     let (status, _, upd_user) = send_json(
@@ -965,7 +980,11 @@ INSERT INTO `permissions` (`id`, `name`) VALUES ('1', 'ignored.perm');
         Some(json!({ "is_active": 0 })),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "numeric bool user update: {upd_user}");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "numeric bool user update: {upd_user}"
+    );
     assert_eq!(upd_user["data"]["is_active"], false);
 
     let (status, _, pur_res) = send_json(
@@ -986,7 +1005,11 @@ INSERT INTO `permissions` (`id`, `name`) VALUES ('1', 'ignored.perm');
         })),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "string bulk purchase: {pur_res}");
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "string bulk purchase: {pur_res}"
+    );
 
     let (status, _, sale_res) = send_json(
         &app,
@@ -1004,8 +1027,15 @@ INSERT INTO `permissions` (`id`, `name`) VALUES ('1', 'ignored.perm');
     assert_eq!(status, StatusCode::CREATED, "string sale: {sale_res}");
 
     // 3. Admin Update Center: permanent active beta & stable channels + transition preview.
-    let (status, _, upd_status) =
-        send_json(&app, Method::GET, "/api/v1/updates/status", Some(&cookie), None, None).await;
+    let (status, _, upd_status) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/updates/status",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{upd_status}");
     assert_eq!(upd_status["data"]["installed_channel"], "beta");
     let channels = upd_status["data"]["available_channels"]
@@ -1087,8 +1117,12 @@ INSERT INTO `permissions` (`id`, `name`) VALUES ('1', 'ignored.perm');
     let entries = logs_res["data"].as_array().expect("log entries");
     assert!(!entries.is_empty(), "expected startup & warning logs");
     assert!(entries[0]["created_at"].is_string());
-    assert!(entries.iter().any(|e| e["source"] == "server" && e["level"] == "info"));
-    assert!(entries.iter().any(|e| e["source"] == "server" && e["level"] == "warning"));
+    assert!(entries
+        .iter()
+        .any(|e| e["source"] == "server" && e["level"] == "info"));
+    assert!(entries
+        .iter()
+        .any(|e| e["source"] == "server" && e["level"] == "warning"));
 
     cleanup_beta_tables(&pool).await;
     let _ = sqlx::query("DELETE FROM branches WHERE id > 1")

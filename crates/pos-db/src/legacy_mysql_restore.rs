@@ -298,11 +298,7 @@ fn parse_i64_opt(val: Option<&str>) -> Option<i64> {
         .and_then(|s| s.parse::<i64>().ok())
 }
 
-fn nullify_if_missing(
-    row: &mut HashMap<String, Option<String>>,
-    col: &str,
-    valid: &HashSet<i64>,
-) {
+fn nullify_if_missing(row: &mut HashMap<String, Option<String>>, col: &str, valid: &HashSet<i64>) {
     if let Some(existing) = row.get(col).and_then(|v| v.as_deref()) {
         match parse_i64_opt(Some(existing)) {
             Some(id) if valid.contains(&id) => {}
@@ -922,7 +918,9 @@ mod tests {
         let sample = "-- POS Database Backup\nSET FOREIGN_KEY_CHECKS=0;\n\
             CREATE TABLE `products` (`id` int NOT NULL) ENGINE=InnoDB;";
         assert!(is_legacy_mysql_backup(sample));
-        assert!(!is_legacy_mysql_backup("BEGIN;\nTRUNCATE TABLE branches;\nCOMMIT;"));
+        assert!(!is_legacy_mysql_backup(
+            "BEGIN;\nTRUNCATE TABLE branches;\nCOMMIT;"
+        ));
     }
 
     #[test]
@@ -939,10 +937,7 @@ INSERT INTO `audit_logs` (`id`, `user_id`, `action`, `entity_type`, `new_value`)
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].table, "products");
         assert_eq!(parsed[0].rows.len(), 2);
-        assert_eq!(
-            parsed[0].rows[0][1].as_deref(),
-            Some("فريدا معطر 'لافندر'")
-        );
+        assert_eq!(parsed[0].rows[0][1].as_deref(), Some("فريدا معطر 'لافندر'"));
         assert_eq!(parsed[0].rows[0][3], None);
         assert_eq!(parsed[0].rows[1][4].as_deref(), Some("1"));
         assert_eq!(parsed[1].table, "audit_logs");
@@ -957,8 +952,14 @@ INSERT INTO `audit_logs` (`id`, `user_id`, `action`, `entity_type`, `new_value`)
             data_type: "boolean".to_string(),
             is_nullable: false,
         };
-        assert_eq!(convert_value_for_pg("p", "a", Some("1"), &bool_meta), "TRUE");
-        assert_eq!(convert_value_for_pg("p", "a", Some("0"), &bool_meta), "FALSE");
+        assert_eq!(
+            convert_value_for_pg("p", "a", Some("1"), &bool_meta),
+            "TRUE"
+        );
+        assert_eq!(
+            convert_value_for_pg("p", "a", Some("0"), &bool_meta),
+            "FALSE"
+        );
 
         let num_meta = ColumnMeta {
             data_type: "numeric".to_string(),
@@ -991,7 +992,12 @@ INSERT INTO `audit_logs` (`id`, `user_id`, `action`, `entity_type`, `new_value`)
             "NULL"
         );
         assert_eq!(
-            convert_value_for_pg("products", "name", Some("'; DROP TABLE users;--"), &text_meta),
+            convert_value_for_pg(
+                "products",
+                "name",
+                Some("'; DROP TABLE users;--"),
+                &text_meta
+            ),
             "'''; DROP TABLE users;--'"
         );
 

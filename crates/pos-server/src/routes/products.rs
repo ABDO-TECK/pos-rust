@@ -763,12 +763,10 @@ pub async fn store(
     let units_per_box = parse_opt_i32(payload.units_per_box.as_ref(), "units_per_box")?
         .unwrap_or(1)
         .max(1);
-    let low_stock_threshold = parse_opt_i32(
-        payload.low_stock_threshold.as_ref(),
-        "low_stock_threshold",
-    )?
-    .unwrap_or(5)
-    .max(0);
+    let low_stock_threshold =
+        parse_opt_i32(payload.low_stock_threshold.as_ref(), "low_stock_threshold")?
+            .unwrap_or(5)
+            .max(0);
     let category_id = parse_opt_i64(payload.category_id.as_ref(), "category_id")?;
 
     let raw_main = payload.barcode.unwrap_or_default().trim().to_string();
@@ -1030,12 +1028,10 @@ pub async fn update(
         old_unit
     };
     let is_weight = unit_type == "weight";
-    let low_stock_threshold = parse_opt_i32(
-        payload.low_stock_threshold.as_ref(),
-        "low_stock_threshold",
-    )?
-    .unwrap_or(old_low)
-    .max(0);
+    let low_stock_threshold =
+        parse_opt_i32(payload.low_stock_threshold.as_ref(), "low_stock_threshold")?
+            .unwrap_or(old_low)
+            .max(0);
     let units_per_box = parse_opt_i32(payload.units_per_box.as_ref(), "units_per_box")?
         .unwrap_or(old_upb)
         .max(1);

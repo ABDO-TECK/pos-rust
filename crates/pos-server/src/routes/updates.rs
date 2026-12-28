@@ -765,9 +765,7 @@ pub async fn recovery_health_check(
     let pool = require_pool(&state)?;
     let db_ok = pos_db::check_health(pool).await.is_ok();
     let report = verify_database(pool).await.ok();
-    let core_tables = report
-        .as_ref()
-        .is_some_and(|r| r.missing_tables.is_empty());
+    let core_tables = report.as_ref().is_some_and(|r| r.missing_tables.is_empty());
     let mut errors = Vec::new();
     if !db_ok {
         errors.push("تعذر الاتصال بقاعدة البيانات PostgreSQL".to_string());
