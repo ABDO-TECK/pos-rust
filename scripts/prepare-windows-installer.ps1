@@ -151,10 +151,12 @@ Copy-Item -Path "target\release\pos-cli.exe" -Destination (Join-Path $stagingFul
 function Resolve-StandaloneXdelta3 {
   $chocoLib = "C:\ProgramData\chocolatey\lib\xdelta3"
   if (Test-Path $chocoLib) {
-    $candidates = Get-ChildItem -Path $chocoLib -Recurse -File -Filter "xdelta3*.exe" -ErrorAction SilentlyContinue |
-      Where-Object { $_.FullName -notmatch "\\chocolatey\\bin\\" -and $_.Length -gt 65536 } |
-      Sort-Object Length -Descending
-    if ($candidates -and $candidates.Count -gt 0) {
+    $candidates = @(
+      Get-ChildItem -Path $chocoLib -Recurse -File -Filter "xdelta3*.exe" -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -notmatch "\\chocolatey\\bin\\" -and $_.Length -gt 65536 } |
+        Sort-Object Length -Descending
+    )
+    if ($candidates.Count -gt 0) {
       return $candidates[0].FullName
     }
   }
@@ -184,9 +186,9 @@ $bundledSize = (Get-Item $bundledXdelta).Length
 if ($bundledSize -le 65536) {
   throw "Bundled bin\xdelta3.exe is suspiciously small ($bundledSize bytes) — refusing to package shim!"
 }
-& $bundledXdelta -V | Out-Host
-if ($LASTEXITCODE -ne 0) {
-  throw "Bundled bin\xdelta3.exe failed standalone '-V' check (exit code $LASTEXITCODE)!"
+$xdProc = Start-Process -FilePath $bundledXdelta -ArgumentList "-V" -NoNewWindow -Wait -PassThru
+if ($xdProc.ExitCode -ne 0) {
+  throw "Bundled bin\xdelta3.exe failed standalone '-V' check (exit code $($xdProc.ExitCode))!"
 }
 Write-Host "Bundled standalone xdelta3.exe from $xdeltaPath ($bundledSize bytes)"
 Copy-Item -Path "frontend\dist\*" -Destination (Join-Path $stagingFull "frontend") -Recurse -Force

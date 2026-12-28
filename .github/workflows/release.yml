@@ -269,8 +269,8 @@ jobs:
           $cli = Join-Path $out "pos-cli.exe"
 
           Write-Host "0. Verifying bundled standalone bin\xdelta3.exe..."
-          & "installer-staging\bin\xdelta3.exe" -V
-          if ($LASTEXITCODE -ne 0) { throw "CRITICAL: Bundled bin\xdelta3.exe failed standalone -V check!" }
+          $xdCheck = Start-Process -FilePath "installer-staging\bin\xdelta3.exe" -ArgumentList "-V" -NoNewWindow -Wait -PassThru
+          if ($xdCheck.ExitCode -ne 0) { throw "CRITICAL: Bundled bin\xdelta3.exe failed standalone -V check (exit $($xdCheck.ExitCode))!" }
 
           Write-Host "1. Verifying deterministic tar parity between pos-cli.exe and pack-app-payload.mjs..."
           $packJson = & $cli verify-delta --install-dir="installer-staging" | ConvertFrom-Json
