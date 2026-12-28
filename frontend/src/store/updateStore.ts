@@ -227,7 +227,7 @@ const useUpdateStore = create<UpdateState>((set, get) => ({
               currentVersion: localVersion,
               isPending: false,
               updatesDisabled: true,
-              updatesDisabledMessage: 'نظام التحديثات الأصلي قيد التفعيل في المرحلة 8 (Tauri Desktop).',
+              updatesDisabledMessage: 'خدمة التحديثات غير مفعّلة حالياً.',
               updatesUnreachable: false,
               updateErrorMessage: '',
             })

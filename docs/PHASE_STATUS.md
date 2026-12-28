@@ -1,17 +1,27 @@
 # حالة تقدم مراحل التحول (Phase Status)
 
 - **المستودع العام على GitHub:** https://github.com/ABDO-TECK/pos-rust
-- **الإصدار المنشور حالياً:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-beta.4
+- **الإصدار المنشور حالياً:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-beta.5
 - **المسار المحلي:** `c:\xampp\htdocs\pos-rust`
 - **القناة الحالية:** `beta`
-- **الإصدار الحالي:** `0.1.0-beta.4`
-- **المرحلة المكتملة:** المرحلة 9 — مسار **Beta** (`v0.1.0-beta.4`: نوافذ حفظ/فتح أصلية للنسخ الاحتياطي، استعادة نسخ MySQL القديمة مع ترقية `$2y$` إلى Argon2id، إصلاح خطأ `20260101000001`، قنوات `stable`/`beta` نشطة دائماً مع معاينة الانتقال، سجل الأخطاء والأحداث الحي، إصلاح إضافة المنتجات والتدقيق الشامل للعمليات CRUD، وإضافة المادة 8 للدستور الهندسي)
+- **الإصدار الحالي:** `0.1.0-beta.5`
+- **المرحلة المكتملة:** المرحلة 9 — مسار **Beta** (`v0.1.0-beta.5`: إعادة تصميم المخزون مع Pagination وإحصائيات شاملة للفرع، معالجة تحذيرَي `/products/sync` و`/refresh`، تسجيل الدخول الدائم المشفّر DPAPI، محرك طباعة Rust مدمج بالكامل بديل QZ Tray، محرك Binary Delta حقيقي مع رفع وتثبيت ملفات التحديث محلياً، وتلميع شاشة البداية والواجهة بالكامل)
 
 ---
 
 ## سجل المراحل
 
-### المرحلة 9 (تحديث `v0.1.0-beta.4` — الحالية)
+### المرحلة 9 (تحديث `v0.1.0-beta.5` — الحالية)
+- **المشكلة (Issue #5):** عطب ألوان وتصميم شريط المخزون المنخفض وتراكم 50+ منتج بدون Pagination، تحذيرات `422` في `/api/v1/products/sync` و`401` في `/api/v1/refresh`، فقدان الجلسة عند إغلاق التطبيق، عدم عمل الطباعة لاعتمادها على QZ Tray الخارجي، غياب اختبار وتطبيق فعلي لتحديثات Binary Delta ورفع ملف تحديث محلي، ووجود تفاصيل تطويرية على شاشة الإقلاع وداخل الإعدادات.
+- **ما تم تنفيذه:**
+  - **إعادة تصميم إدارة المخزون + Pagination حقيقي:** تحديث `crates/pos-server/src/routes/inventory.rs` لإضافة تصفية الحالة (`all`/`low`/`low_only`/`out`/`healthy`) والترتيب وحساب `summary` على مستوى الفرع بالكامل، وإعادة بناء `Inventory.tsx` و`Inventory.module.css` بشريط تنبيه مدمج متوافق مع الوضع الداكن والفاتح وتبويبات تصفية وPagination ومودال تعديل يدعم `set`/`add`/`subtract`.
+  - **تثبيت الجلسة وسر الخادم (`crates/pos-runtime/src/session_store.rs`):** حفظ `server_secret` و`desktop_session` مشفّرين (Win32 DPAPI على Windows وHMAC+stream cipher بوضع `0o600` على Linux)، مع الحفاظ على الجلسة عند إغلاق التطبيق ومسحها عند تسجيل الخروج أو استعادة نسخة أو تغيير كلمة المرور أو إعادة ضبط المصنع.
+  - **إزالة تحذيرَي `422` و`401`:** تثبيت HMAC للـ checkpoints عبر إعادة التشغيل، معالجة آمنة لما بعد الاستعادة (`after_seq > current_version`) بإعادة لقطة نظيفة `200 OK`، ترحيل لمرة واحدة في `productStore.ts`، وحراسة `axios.ts` و`authStore.ts` من إرسال طلبات `refresh` فارغة.
+  - **محرك طباعة Rust مدمج بالكامل (`crates/pos-runtime/src/printer.rs` + `crates/pos-server/src/routes/printers.rs`):** Win32 Spooler (GDI + RAW ESC/POS) وفتح درج النقدية وطباعة صفحة اختبار واكتشاف الطابعات، محرك رسم Canvas2D عربي RTL وCODE128B (`printRenderer.ts`)، ربط كل شاشات الطباعة به بدون QZ Tray، وتبويب **الطابعات والطباعة** في الإعدادات.
+  - **محرك Binary Delta حقيقي + رفع ملف تحديث محلي (`crates/pos-runtime/src/delta_updater.rs`):** حزم `.tar` حتمي مطابق بت-ببت مع `scripts/pack-app-payload.mjs`، فك `.tar.zst` عبر `ruzstd`، تطبيق `.xdelta` عبر `xdelta3.exe` المدمج، استبدال ذري مع Rollback تلقائي، أوامر `pick_update_file` / `apply_local_update_file` / `apply_online_update`، وأمر `pos-cli verify-delta` المُنفَّذ فعلياً في CI Release.
+  - **تلميع الواجهة وشاشة الإقلاع:** إعادة تصميم `splash.html` وإزالة المصطلحات التطويرية من رسائل الإقلاع و`recovery.html` و`Settings.tsx` و`UpdateSection.tsx` و`SystemHealth.tsx` و`BackupSection.tsx`.
+
+### المرحلة 9 (تحديث `v0.1.0-beta.4`)
 - **المشكلة (Issue #4):** غياب نوافذ الحفظ والاختيار الأصلية للنسخ الاحتياطي والاستعادة، خطأ `syntax error at or near "20260101000001"` عند الاستعادة، ظهور `RETIRED` وتعذر معاينة انتقال القناة في مركز التحديثات، فراغ سجل الأخطاء والأحداث، فشل إضافة منتج جديد، الحاجة لتدقيق جميع عمليات CRUD، الحاجة لإضافة قانون عدم الكسر للدستور، ودعم استعادة ملفات SQL من النظام القديم MySQL (`pos_backup_2026-08-04 (1).sql`).
 - **ما تم تنفيذه:**
   - **قانون عدم الكسر (المادة 8):** تحديث `AGENTS.md` و`docs/ENGINEERING_CONSTITUTION.md` وثلاث مهارات داخل `.agents/skills/` بإلزامية اختبارات الانحدار والتدقيق الأفقي للأشقاء.

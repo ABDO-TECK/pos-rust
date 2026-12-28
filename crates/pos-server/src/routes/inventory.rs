@@ -12,10 +12,20 @@ use serde_json::{json, Value};
 
 use crate::error::ApiError;
 use crate::middleware::auth::{require_pool, AuthContext};
-use crate::routes::products::{
-    enrich_products, fetch_enriched_product, ListProductsQuery, ProductRecord, ProductRow,
-};
+use crate::routes::products::{enrich_products, fetch_enriched_product, ProductRecord, ProductRow};
 use crate::state::AppState;
+
+#[derive(Debug, Deserialize)]
+pub struct InventoryQuery {
+    pub page: Option<i64>,
+    pub limit: Option<i64>,
+    pub search: Option<String>,
+    pub category_id: Option<i64>,
+    /// Optional stock status filter: `all`, `low`, `low_only`, `out`, `healthy`.
+    pub stock_status: Option<String>,
+    /// Optional sort key: `id_desc` (default), `qty_asc`, `qty_desc`, `name_asc`.
+    pub sort: Option<String>,
+}
 
 #[derive(Debug, Deserialize)]
 pub struct LowStockQuery {
@@ -28,6 +38,16 @@ pub struct AdjustInventoryPayload {
     #[serde(rename = "type")]
     pub adjust_type: Option<String>,
     pub quantity: Option<Value>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct InventorySummaryRow {
+    total_products: i64,
+    low_stock_count: i64,
+    out_of_stock_count: i64,
+    negative_stock_count: i64,
+    total_units: Decimal,
+    inventory_value: Decimal,
 }
 
 fn parse_quantity(val: Option<&Value>) -> Result<Decimal, ApiError> {
@@ -53,41 +73,100 @@ fn parse_quantity(val: Option<&Value>) -> Result<Decimal, ApiError> {
     Ok(parsed)
 }
 
+fn normalize_stock_status(raw: Option<&str>) -> &'static str {
+    match raw
+        .map(str::trim)
+        .unwrap_or("all")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "low" => "low",
+        "low_only" => "low_only",
+        "out" => "out",
+        "healthy" => "healthy",
+        _ => "all",
+    }
+}
+
+fn stock_order_clause(sort: Option<&str>) -> &'static str {
+    match sort
+        .map(str::trim)
+        .unwrap_or("id_desc")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "qty_asc" => "ORDER BY p.quantity ASC, p.id ASC",
+        "qty_desc" => "ORDER BY p.quantity DESC, p.id DESC",
+        "name_asc" => "ORDER BY p.name ASC, p.id ASC",
+        _ => "ORDER BY p.id DESC",
+    }
+}
+
 pub async fn index(
     State(state): State<AppState>,
     auth: AuthContext,
-    Query(query): Query<ListProductsQuery>,
+    Query(query): Query<InventoryQuery>,
 ) -> Result<Json<Value>, ApiError> {
     auth.require_permission(&state, PERM_INVENTORY_VIEW).await?;
     let pool = require_pool(&state)?;
 
     let page = query.page.unwrap_or(1).clamp(1, 1000);
-    let per_page = query.limit.unwrap_or(50).clamp(1, 100);
+    let per_page = query.limit.unwrap_or(20).clamp(1, 100);
     let offset = (page - 1) * per_page;
     let search = query
         .search
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let search_like = search.as_ref().map(|s| format!("%{s}%"));
+    let stock_status = normalize_stock_status(query.stock_status.as_deref());
+    let order_by = stock_order_clause(query.sort.as_deref());
 
-    let total: i64 = sqlx::query_scalar(
+    let summary: InventorySummaryRow = sqlx::query_as(
+        "SELECT
+            COUNT(*)::bigint AS total_products,
+            COUNT(*) FILTER (WHERE p.quantity <= p.low_stock_threshold)::bigint AS low_stock_count,
+            COUNT(*) FILTER (WHERE p.quantity <= 0)::bigint AS out_of_stock_count,
+            COUNT(*) FILTER (WHERE p.quantity < 0)::bigint AS negative_stock_count,
+            COALESCE(SUM(p.quantity), 0) AS total_units,
+            COALESCE(SUM(p.quantity * p.cost), 0) AS inventory_value
+         FROM products p
+         WHERE p.branch_id = $1
+           AND p.deleted_at IS NULL
+           AND p.parent_product_id IS NULL",
+    )
+    .bind(auth.user.branch_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
+
+    let status_sql = match stock_status {
+        "low" => "AND p.quantity <= p.low_stock_threshold",
+        "low_only" => "AND p.quantity > 0 AND p.quantity <= p.low_stock_threshold",
+        "out" => "AND p.quantity <= 0",
+        "healthy" => "AND p.quantity > p.low_stock_threshold",
+        _ => "",
+    };
+
+    let count_sql = format!(
         "SELECT COUNT(*)
          FROM products p
          WHERE p.branch_id = $1
            AND p.deleted_at IS NULL
            AND p.parent_product_id IS NULL
            AND ($2::bigint IS NULL OR p.category_id = $2)
-           AND ($3::text IS NULL OR p.name ILIKE $4 OR p.barcode ILIKE $4)",
-    )
-    .bind(auth.user.branch_id)
-    .bind(query.category_id)
-    .bind(&search)
-    .bind(&search_like)
-    .fetch_one(pool)
-    .await
-    .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
+           AND ($3::text IS NULL OR p.name ILIKE $4 OR p.barcode ILIKE $4)
+           {status_sql}"
+    );
+    let total: i64 = sqlx::query_scalar(&count_sql)
+        .bind(auth.user.branch_id)
+        .bind(query.category_id)
+        .bind(&search)
+        .bind(&search_like)
+        .fetch_one(pool)
+        .await
+        .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
 
-    let rows: Vec<ProductRow> = sqlx::query_as(
+    let select_sql = format!(
         "SELECT p.id, p.name, p.barcode, p.box_barcode, p.price, p.cost, p.quantity,
                 p.is_weighable, p.sell_by_weight, p.unit_type, p.low_stock_threshold,
                 p.units_per_box, p.category_id, c.name AS category_name,
@@ -100,18 +179,20 @@ pub async fn index(
            AND p.parent_product_id IS NULL
            AND ($2::bigint IS NULL OR p.category_id = $2)
            AND ($3::text IS NULL OR p.name ILIKE $4 OR p.barcode ILIKE $4)
-         ORDER BY p.id DESC
-         LIMIT $5 OFFSET $6",
-    )
-    .bind(auth.user.branch_id)
-    .bind(query.category_id)
-    .bind(&search)
-    .bind(&search_like)
-    .bind(per_page)
-    .bind(offset)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
+           {status_sql}
+         {order_by}
+         LIMIT $5 OFFSET $6"
+    );
+    let rows: Vec<ProductRow> = sqlx::query_as(&select_sql)
+        .bind(auth.user.branch_id)
+        .bind(query.category_id)
+        .bind(&search)
+        .bind(&search_like)
+        .bind(per_page)
+        .bind(offset)
+        .fetch_all(pool)
+        .await
+        .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
 
     let data = enrich_products(pool, rows, auth.user.branch_id).await?;
     let last_page = if total == 0 {
@@ -124,6 +205,14 @@ pub async fn index(
         "status": "success",
         "message": "success",
         "data": data,
+        "summary": {
+            "total_products": summary.total_products,
+            "low_stock_count": summary.low_stock_count,
+            "out_of_stock_count": summary.out_of_stock_count,
+            "negative_stock_count": summary.negative_stock_count,
+            "total_units": summary.total_units.to_f64().unwrap_or(0.0),
+            "inventory_value": summary.inventory_value.to_f64().unwrap_or(0.0),
+        },
         "pagination": {
             "page": page,
             "per_page": per_page,

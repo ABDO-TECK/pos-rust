@@ -929,3 +929,118 @@ INSERT INTO `unknown_exploit_table` (`id`, `payload`) VALUES ('1', 'pwned');
 
     cleanup_tables(&pool).await;
 }
+
+#[tokio::test]
+async fn security_printers_auth_and_payload_validation() {
+    let Some(cfg) = DbConfig::from_env() else {
+        return;
+    };
+    let pool = connect_pool(&cfg).await.expect("connect db");
+    let mut lock_conn = pool.acquire().await.expect("acquire lock conn");
+    sqlx::query("SELECT pg_advisory_lock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await
+        .expect("advisory lock");
+
+    run_migrations(&pool).await.expect("migrate");
+    seed_defaults(&pool).await.expect("seed");
+    cleanup_tables(&pool).await;
+
+    let admin_pw = "SecPrintAdmin!2026";
+    sqlx::query(
+        "INSERT INTO users (name, email, password, role, branch_id, force_password_change)
+         VALUES ('مدير الطباعة', 'sec_print@test.local', $1, 'admin', 1, FALSE)",
+    )
+    .bind(hash_password(admin_pw).expect("hash admin"))
+    .execute(&pool)
+    .await
+    .expect("insert admin");
+
+    let server_cfg = ServerConfig {
+        csrf_secret: "sec-print-csrf-secret-0123456789abcdef".to_string(),
+        token_lifetime_secs: 3600,
+        refresh_token_lifetime_secs: 86_400,
+        secure_cookies: false,
+        rate_limit_enabled: false,
+    };
+    let app = build_router(AppState::with_db(pool.clone(), server_cfg));
+
+    // 1. Unauthenticated requests to printer API must return 401.
+    let (st, _, _) = send_json(&app, Method::GET, "/api/v1/printers", None, None, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    let (cookie, xsrf) = login_user(&app, "sec_print@test.local", admin_pw).await;
+
+    // 2. Reject non-PDF payload.
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/printers/print-pdf",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({
+            "printer_name": "XP-80C",
+            "pdf_base64": "Tk9UX0FfUERGCg==",
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 3. Reject oversized bitmap dimensions.
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/printers/print-bitmap",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({
+            "printer_name": "XP-80C",
+            "width": 99999,
+            "height": 100,
+            "format": "mono1",
+            "pixels_base64": "AAAA",
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 4. Reject control characters in printer name.
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/printers/cash-drawer",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({ "printer_name": "XP-80\nEVIL" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 5. Reject tampered catalog sync checkpoint with 422 (Law 8).
+    let (st, _, sync_snap) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/products/sync?limit=10",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let cp = sync_snap["pagination"]["next_checkpoint"]
+        .as_str()
+        .expect("checkpoint");
+    let bad_cp = format!("{cp}x");
+    let (st, _, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/products/sync?checkpoint={bad_cp}"),
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    cleanup_tables(&pool).await;
+}

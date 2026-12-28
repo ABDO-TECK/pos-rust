@@ -334,6 +334,24 @@ pub fn build_router_with_spa(state: AppState, static_dir: Option<PathBuf>) -> Ro
         .route("/api/v1/backup", get(routes::backup::download_backup))
         .route("/api/v1/qz/cert", get(routes::backup::qz_cert))
         .route("/api/v1/qz/sign", post(routes::backup::qz_sign))
+        // Built-in native POS Print Engine (Desktop + LAN clients)
+        .route("/api/v1/printers", get(routes::printers::list))
+        .route(
+            "/api/v1/printers/print-bitmap",
+            post(routes::printers::print_bitmap_route),
+        )
+        .route(
+            "/api/v1/printers/print-pdf",
+            post(routes::printers::print_pdf_route),
+        )
+        .route(
+            "/api/v1/printers/cash-drawer",
+            post(routes::printers::cash_drawer_route),
+        )
+        .route(
+            "/api/v1/printers/test",
+            post(routes::printers::test_page_route),
+        )
         .route("/api/v1/updates/status", get(routes::updates::status))
         .route("/api/v1/updates/check", get(routes::updates::check))
         .route("/api/v1/updates/apply", post(routes::updates::apply_update))

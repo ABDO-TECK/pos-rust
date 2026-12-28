@@ -9,6 +9,7 @@ pub mod diagnostics;
 pub mod expenses;
 pub mod inventory;
 pub mod loyalty;
+pub mod printers;
 pub mod products;
 pub mod purchases;
 pub mod reports;

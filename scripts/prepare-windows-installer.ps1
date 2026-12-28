@@ -145,6 +145,27 @@ New-Item -ItemType Directory -Force -Path `
 
 Copy-Item -Path "target\release\pos-desktop.exe" -Destination (Join-Path $stagingFull "pos-desktop.exe") -Force
 Copy-Item -Path "target\release\pos-cli.exe" -Destination (Join-Path $stagingFull "bin\pos-cli.exe") -Force
+
+# Bundle xdelta3.exe so existing desktop installations can apply verified Binary Delta updates locally & online.
+$xdeltaCmd = Get-Command "xdelta3" -ErrorAction SilentlyContinue
+$xdeltaPath = if ($xdeltaCmd) {
+  $xdeltaCmd.Source
+} elseif (Test-Path "C:\ProgramData\chocolatey\bin\xdelta3.exe") {
+  "C:\ProgramData\chocolatey\bin\xdelta3.exe"
+} elseif (Test-Path "C:\Program Files\xdelta3\xdelta3.exe") {
+  "C:\Program Files\xdelta3\xdelta3.exe"
+} else {
+  Write-Host "xdelta3 not found, installing via Chocolatey..."
+  choco install xdelta3 -y --no-progress | Out-Host
+  if ($LASTEXITCODE -ne 0) { throw "Failed to install xdelta3" }
+  $found = Get-Command "xdelta3" -ErrorAction SilentlyContinue
+  if ($found) { $found.Source } elseif (Test-Path "C:\ProgramData\chocolatey\bin\xdelta3.exe") { "C:\ProgramData\chocolatey\bin\xdelta3.exe" } else { $null }
+}
+if (-not $xdeltaPath -or -not (Test-Path $xdeltaPath)) {
+  throw "Could not locate xdelta3.exe to bundle into bin\xdelta3.exe"
+}
+Copy-Item -Path $xdeltaPath -Destination (Join-Path $stagingFull "bin\xdelta3.exe") -Force
+Write-Host "Bundled xdelta3.exe from $xdeltaPath"
 Copy-Item -Path "frontend\dist\*" -Destination (Join-Path $stagingFull "frontend") -Recurse -Force
 Copy-Item -Path "migrations\*.sql" -Destination (Join-Path $stagingFull "migrations") -Force
 Copy-Item -Path "README.md" -Destination (Join-Path $stagingFull "docs\README.md") -Force
@@ -156,6 +177,7 @@ Copy-Item -Path $webView2Path -Destination (Join-Path $stagingFull "prerequisite
 $requiredFiles = @(
   "pos-desktop.exe",
   "bin\pos-cli.exe",
+  "bin\xdelta3.exe",
   "runtime\postgres\bin\postgres.exe",
   "runtime\postgres\bin\initdb.exe",
   "runtime\postgres\bin\pg_ctl.exe",

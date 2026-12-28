@@ -50,13 +50,62 @@ interface ElectronAPI {
       error?: string;
     }>;
   };
-
   updater?: {
     download: () => Promise<UpdaterStatus>;
     install: () => Promise<UpdaterStatus>;
     getStatus: () => Promise<UpdaterStatus>;
     onStatus: (callback: (status: UpdaterStatus) => void) => () => void;
   };
+}
+
+interface SystemPrinterInfo {
+  name: string;
+  is_default: boolean;
+  status: string;
+  driver_name?: string | null;
+  port_name?: string | null;
+}
+
+interface PrintBitmapPayload {
+  printer_name?: string | null;
+  width: number;
+  height: number;
+  format: 'mono1' | 'rgba';
+  pixels_base64: string;
+  paper_width_mm?: number;
+  mode?: 'auto' | 'gdi' | 'escpos';
+  cut_paper?: boolean;
+  open_drawer?: boolean;
+  job_name?: string;
+}
+
+interface PrintJobResult {
+  ok: boolean;
+  printer: string;
+  mode: string;
+  bytes_written: number;
+  message: string;
+}
+
+interface PickedUpdateFile {
+  cancelled: boolean;
+  path?: string | null;
+  filename?: string | null;
+  size_bytes?: number;
+  kind?: 'xdelta' | 'tar_zst' | 'exe' | 'unknown' | null;
+  sha256?: string | null;
+  detected_version?: string | null;
+  error?: string;
+}
+
+interface UpdateApplyOutcome {
+  ok: boolean;
+  mode?: 'staged_swap' | 'installer_launched' | 'up_to_date';
+  version?: string | null;
+  safety_backup?: string | null;
+  requires_restart?: boolean;
+  message?: string;
+  error?: string;
 }
 
 interface Window {
@@ -83,6 +132,20 @@ interface Window {
       error?: string;
     }>;
     applyStagedDelta: (version: string) => Promise<{ ok: boolean; error?: string }>;
+    pickUpdateFile?: () => Promise<PickedUpdateFile>;
+    applyLocalUpdateFile?: (path: string) => Promise<UpdateApplyOutcome>;
+    applyOnlineUpdate?: (channel: 'stable' | 'beta') => Promise<UpdateApplyOutcome>;
+    printer?: {
+      listPrinters: () => Promise<SystemPrinterInfo[]>;
+      printBitmap: (payload: PrintBitmapPayload) => Promise<PrintJobResult>;
+      printPdf: (payload: {
+        printer_name?: string | null;
+        pdf_base64: string;
+        job_name?: string;
+      }) => Promise<PrintJobResult>;
+      openCashDrawer: (printerName?: string | null) => Promise<PrintJobResult>;
+      printTestPage: (printerName?: string | null, mode?: string | null) => Promise<PrintJobResult>;
+    };
   };
   API_BASE_URL?: string;
 }

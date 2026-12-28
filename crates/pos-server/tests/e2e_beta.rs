@@ -1138,3 +1138,206 @@ INSERT INTO `permissions` (`id`, `name`) VALUES ('1', 'ignored.perm');
     drop(lock_conn);
     pool.close().await;
 }
+
+#[tokio::test]
+async fn beta5_inventory_pagination_sync_persistence_and_printers_e2e() {
+    let Some(cfg) = DbConfig::from_env() else {
+        return;
+    };
+    let pool = connect_pool(&cfg).await.expect("connect db");
+    let mut lock_conn = pool.acquire().await.expect("acquire lock conn");
+    sqlx::query("SELECT pg_advisory_lock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await
+        .expect("advisory lock");
+
+    run_migrations(&pool).await.expect("migrate");
+    seed_defaults(&pool).await.expect("seed");
+    cleanup_beta_tables(&pool).await;
+
+    let temp_root = std::env::temp_dir().join(format!("pos_beta5_e2e_{}", generate_random_hex(6)));
+    let runtime_paths = RuntimePaths::from_roots(temp_root.join("cfg"), temp_root.join("data"));
+    runtime_paths.ensure_dirs().expect("ensure dirs");
+
+    let admin_email = "beta5_admin@pos.com";
+    let admin_pw = "Beta5Admin!2026";
+    sqlx::query(
+        "INSERT INTO users (name, email, password, role, branch_id, force_password_change)
+         VALUES ('مدير بيتا 5', $1, $2, 'admin', 1, FALSE)",
+    )
+    .bind(admin_email)
+    .bind(hash_password(admin_pw).expect("hash admin"))
+    .execute(&pool)
+    .await
+    .expect("insert admin");
+
+    // Server instance 1 using persistent device secret.
+    let cfg1 = ServerConfig::from_runtime(&runtime_paths.config_dir);
+    let state1 = AppState::with_runtime(pool.clone(), cfg1, runtime_paths.clone(), None, None);
+    let app1 = build_router(state1);
+
+    let (status, csrf_headers, csrf_body) =
+        send_json(&app1, Method::GET, "/api/v1/csrf-cookie", None, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let xsrf = csrf_body["data"]["csrf_token"]
+        .as_str()
+        .expect("csrf")
+        .to_string();
+    let cookie = merge_cookies("", &csrf_headers);
+
+    let (status, login_headers, _) = send_json(
+        &app1,
+        Method::POST,
+        "/api/v1/login",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({ "email": admin_email, "password": admin_pw })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = merge_cookies(&cookie, &login_headers);
+
+    // Seed 5 products spanning negative, zero, low, and healthy stock.
+    for (name, bc, qty, thr) in [
+        ("سالب", "B5-1", -2.0, 5.0),
+        ("نافد", "B5-2", 0.0, 5.0),
+        ("منخفض", "B5-3", 2.0, 5.0),
+        ("جيد 1", "B5-4", 15.0, 5.0),
+        ("جيد 2", "B5-5", 30.0, 5.0),
+    ] {
+        let (st, _, body) = send_json(
+            &app1,
+            Method::POST,
+            "/api/v1/products",
+            Some(&cookie),
+            Some(&xsrf),
+            Some(json!({
+                "name": name,
+                "barcode": bc,
+                "price": 10.0,
+                "cost": 5.0,
+                "quantity": qty,
+                "low_stock_threshold": thr,
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{body}");
+    }
+
+    // 1. Inventory pagination, filters, sorting, and branch-wide summary.
+    let (st, _, p1) = send_json(
+        &app1,
+        Method::GET,
+        "/api/v1/inventory?page=1&limit=2&stock_status=all&sort=qty_asc",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{p1}");
+    assert_eq!(p1["data"].as_array().expect("rows").len(), 2);
+    assert_eq!(p1["pagination"]["total"], 5);
+    assert_eq!(p1["pagination"]["last_page"], 3);
+    assert_eq!(p1["summary"]["total_products"], 5);
+    assert_eq!(p1["summary"]["low_stock_count"], 3);
+    assert_eq!(p1["summary"]["out_of_stock_count"], 2);
+    assert_eq!(p1["summary"]["negative_stock_count"], 1);
+    assert_eq!(p1["data"][0]["barcode"], "B5-1");
+
+    let (st, _, low_res) = send_json(
+        &app1,
+        Method::GET,
+        "/api/v1/inventory?page=1&limit=10&stock_status=low",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(low_res["pagination"]["total"], 3);
+
+    let (st, _, healthy_res) = send_json(
+        &app1,
+        Method::GET,
+        "/api/v1/inventory?page=1&limit=10&stock_status=healthy",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(healthy_res["pagination"]["total"], 2);
+
+    // 2. Catalog sync checkpoint survives server restart with persistent device secret (NO 422!).
+    let (st, _, snap1) = send_json(
+        &app1,
+        Method::GET,
+        "/api/v1/products/sync?limit=50",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let checkpoint = snap1["pagination"]["next_checkpoint"]
+        .as_str()
+        .expect("checkpoint")
+        .to_string();
+
+    // Restart server instance 2 pointing at same config_dir.
+    let cfg2 = ServerConfig::from_runtime(&runtime_paths.config_dir);
+    let state2 = AppState::with_runtime(pool.clone(), cfg2, runtime_paths.clone(), None, None);
+    let app2 = build_router(state2);
+
+    let (st, _, delta_after_restart) = send_json(
+        &app2,
+        Method::GET,
+        &format!("/api/v1/products/sync?limit=50&checkpoint={checkpoint}"),
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "checkpoint MUST remain valid after restart: {delta_after_restart}"
+    );
+    assert_eq!(delta_after_restart["pagination"]["mode"], "delta");
+
+    // 3. Simulate DB restore shrinking product_catalog_changes -> graceful snapshot reset (200 OK).
+    sqlx::query("DELETE FROM product_catalog_changes")
+        .execute(&pool)
+        .await
+        .expect("clear catalog changes");
+    let (st, _, post_restore) = send_json(
+        &app2,
+        Method::GET,
+        &format!("/api/v1/products/sync?limit=50&checkpoint={checkpoint}"),
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "post-restore checkpoint must recover with HTTP 200: {post_restore}"
+    );
+    assert_eq!(post_restore["pagination"]["mode"], "snapshot");
+    assert_eq!(post_restore["pagination"]["reset"], true);
+
+    // 4. Built-in native printer API responds cleanly.
+    let (st, _, printers_res) =
+        send_json(&app2, Method::GET, "/api/v1/printers", Some(&cookie), None, None).await;
+    assert_eq!(st, StatusCode::OK, "{printers_res}");
+    assert_eq!(printers_res["data"]["engine"], "pos-native-print");
+
+    cleanup_beta_tables(&pool).await;
+    let _ = std::fs::remove_dir_all(&temp_root);
+    let _ = sqlx::query("SELECT pg_advisory_unlock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await;
+    drop(lock_conn);
+    pool.close().await;
+}

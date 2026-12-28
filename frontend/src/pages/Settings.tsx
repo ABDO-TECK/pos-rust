@@ -5,13 +5,14 @@ import NetworkAccessSection from './settings/NetworkAccessSection'
 import BackupSection from './settings/BackupSection'
 import UpdateSection from './settings/UpdateSection'
 import FleetDashboard from './settings/FleetDashboard'
+import PrinterSettingsSection from './settings/PrinterSettingsSection'
 import SystemHealth from '../components/settings/SystemHealth'
 import LogViewer from './settings/LogViewer'
 import FactoryResetSection from './settings/FactoryResetSection'
-import { Store, Wifi, Settings as SettingsIcon, Server } from 'lucide-react'
+import { Store, Wifi, Settings as SettingsIcon, Server, Printer } from 'lucide-react'
 
 export default function Settings() {
-  const [activeTab, setActiveTab] = useState<'store' | 'network' | 'system' | 'fleet'>('store')
+  const [activeTab, setActiveTab] = useState<'store' | 'printers' | 'network' | 'system' | 'fleet'>('store')
 
   return (
     <div className={styles.settingsContainer}>
@@ -26,6 +27,15 @@ export default function Settings() {
         >
           <Store size={16} />
           <span>إعدادات المتجر</span>
+        </button>
+
+        <button 
+          type="button"
+          onClick={() => setActiveTab('printers')} 
+          className={`${styles.tabButton} ${activeTab === 'printers' ? styles.tabActive : ''}`}
+        >
+          <Printer size={16} />
+          <span>الطابعات والطباعة</span>
         </button>
         
         <button 
@@ -43,7 +53,7 @@ export default function Settings() {
           className={`${styles.tabButton} ${activeTab === 'fleet' ? styles.tabActive : ''}`}
         >
           <Server size={16} />
-          <span>أسطول التحديثات (Fleet)</span>
+          <span>متابعة الأجهزة</span>
         </button>
         
         <button 
@@ -59,6 +69,8 @@ export default function Settings() {
       {/* محتوى التبويب النشط */}
       <div className={styles.tabContent}>
         {activeTab === 'store' && <StoreSettingsForm />}
+
+        {activeTab === 'printers' && <PrinterSettingsSection />}
         
         {activeTab === 'network' && <NetworkAccessSection />}
 

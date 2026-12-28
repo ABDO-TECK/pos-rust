@@ -155,7 +155,7 @@
       <div class="meta-grid">
         <div>مرحلة التشغيل: <span id="error-stage">—</span></div>
         <div>الوقت: <span id="error-time">—</span></div>
-        <div>وضع PostgreSQL: <span id="pg-mode">—</span></div>
+        <div>وضع قاعدة البيانات: <span id="pg-mode">—</span></div>
         <div>الإصدار: <span id="app-version">—</span></div>
       </div>
     </div>
@@ -186,7 +186,7 @@
 
       async function loadState() {
         if (!tauri || typeof tauri.invoke !== 'function') {
-          msgEl.textContent = 'جسر Tauri غير متاح.';
+          msgEl.textContent = 'خدمة سطح المكتب غير متاحة حالياً.';
           return;
         }
         try {

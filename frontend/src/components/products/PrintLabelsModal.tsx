@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Printer, Settings, X } from 'lucide-react'
-import { buildLabelHTML, LabelProduct } from '../../utils/barcodeLabelBuilder'
+import { LabelProduct } from '../../utils/barcodeLabelBuilder'
+import { printBarcodeLabels } from '../../utils/qzPrint'
 import useQZPrinter from '../../../src/hooks/useQZPrinter'
 import PrinterPickerModal from '../pos/receipt/PrinterPickerModal'
 import toast from 'react-hot-toast'
@@ -13,32 +14,30 @@ interface Props {
 
 export default function PrintLabelsModal({ products, onClose }: Props) {
   const [copies, setCopies] = useState(1)
-  
+  const [busy, setBusy] = useState(false)
+
   const {
-    qzReady,
     printers,
     selectedPrinter,
     showPrinterPicker,
     setShowPrinterPicker,
     handlePrinterSelect,
-    printing,
-    qzPrint,
   } = useQZPrinter()
 
   const handlePrint = async () => {
-    if (!qzReady) {
-      toast.error('QZ Tray غير متصل. يرجى التأكد من تشغيله.')
+    if (!selectedPrinter) {
+      setShowPrinterPicker(true)
       return
     }
-
-    const html = buildLabelHTML(products, copies)
-    const { ok, error } = await qzPrint(html)
-    
-    if (ok) {
-      toast.success('تم إرسال الملصقات للطباعة عبر QZ Tray')
+    setBusy(true)
+    try {
+      await printBarcodeLabels(products, copies, selectedPrinter)
+      toast.success('تم إرسال الملصقات للطباعة بنجاح')
       onClose()
-    } else if (error) {
-      toast.error(error)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'تعذر إرسال الملصقات للطباعة')
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -81,8 +80,8 @@ export default function PrintLabelsModal({ products, onClose }: Props) {
           </div>
           
           <div style={{ display: 'flex', gap: '0.5rem', marginTop: '1.25rem' }}>
-            <button className="btn btn-primary" style={{ flex: 1, justifyContent: 'center' }} onClick={handlePrint} disabled={printing}>
-              {printing ? <span className="spinner" /> : <Printer size={16} />} طباعة
+            <button className="btn btn-primary" style={{ flex: 1, justifyContent: 'center' }} onClick={handlePrint} disabled={busy}>
+              {busy ? <span className="spinner" /> : <Printer size={16} />} طباعة
             </button>
             <button className="btn btn-ghost" style={{ flex: 1, justifyContent: 'center' }} onClick={onClose}>
               إلغاء

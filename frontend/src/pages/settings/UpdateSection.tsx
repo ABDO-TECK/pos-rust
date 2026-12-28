@@ -68,6 +68,8 @@ export default function UpdateSection() {
 
   const [normalApplyingUpdate, setApplyingUpdate] = useState(false)
   const [transitionBusy, setTransitionBusy] = useState(false)
+  const [pickedLocalUpdate, setPickedLocalUpdate] = useState<PickedUpdateFile | null>(null)
+  const [pickingLocal, setPickingLocal] = useState(false)
   const applyingUpdate = normalApplyingUpdate || transitionBusy
   const [showChangelog, setShowChangelog] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
@@ -274,12 +276,39 @@ export default function UpdateSection() {
       }
     }
 
+    if (typeof window.posRuntime?.applyOnlineUpdate === 'function') {
+      const confirmed = await confirm(
+        'سيتم حفظ نسخة أمان تلقائية من بيانات متجرك، ثم تنزيل التحديث والتحقق منه وإعادة تشغيل البرنامج لإكماله.\n\nهل تريد المتابعة؟'
+      )
+      if (!confirmed) return
+      setApplyingUpdate(true)
+      setUpdateLogs(['جاري حفظ نسخة أمان وتجهيز التحديث...'])
+      try {
+        const outcome = await window.posRuntime.applyOnlineUpdate(currentChannel)
+        if (!outcome.ok) {
+          throw new Error(outcome.error || 'تعذر تطبيق التحديث.')
+        }
+        toast.success(outcome.message || 'تم تجهيز التحديث بنجاح.')
+        setUpdateLogs((prev) => [...prev, outcome.message || 'تم تجهيز التحديث بنجاح.'])
+        if (outcome.mode === 'up_to_date') {
+          setApplyingUpdate(false)
+          await loadStatusAndHistory()
+        }
+      } catch (err) {
+        setApplyingUpdate(false)
+        const msg = err instanceof Error ? err.message : 'تعذر تطبيق التحديث.'
+        setUpdateLogs((prev) => [...prev, msg])
+        toast.error(msg)
+      }
+      return
+    }
+
     const isDelta = updateStatus?.type === 'delta' || hasUpdate
-    const updateTypeLabel = bootstrapRequired ? 'تحديث التطبيق المطلوب' : (isDelta ? 'تحديث جزئي سريع (Delta Patch)' : 'تحديث كامل (Full Package)')
+    const updateTypeLabel = bootstrapRequired ? 'تحديث التطبيق المطلوب' : (isDelta ? 'تحديث سريع' : 'تحديث كامل')
 
     if (!force) {
       const confirmed = await confirm(
-        `تأكيد تثبيت التحديث (${updateTypeLabel}):\n\n• سيتم أخذ نسخة احتياطية ذرية لقاعدة البيانات والملفات.\n• سيتم التحقق من التوقيع الرقمي RSA وسلامة الملفات.\n• في حال حدوث أي خطأ، سيتم التراجع التلقائي الفوري.\n\nهل ترغب في بدء التحديث الآن؟`
+        `تأكيد تثبيت التحديث (${updateTypeLabel}):\n\n• سيتم أخذ نسخة احتياطية لبيانات متجرك قبل التحديث.\n• في حال حدوث أي خطأ سيتم التراجع التلقائي فوراً.\n\nهل ترغب في بدء التحديث الآن؟`
       )
       if (!confirmed) return
     }
@@ -389,9 +418,9 @@ export default function UpdateSection() {
       {/* Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
         <div>
-          <SectionTitle icon={<RefreshCw size={18} className={isChecking ? 'spin' : ''} />} label="مركز إدارة التحديثات (Admin Update Center)" />
+          <SectionTitle icon={<RefreshCw size={18} className={isChecking ? 'spin' : ''} />} label="تحديثات النظام" />
           <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', margin: '0.25rem 0 0 0' }}>
-            نظام التحديثات الجزئية المباشر عبر GitHub Releases مع التحقق من التوقيع الرقمي RSA والنسخ الاحتياطي التلقائي.
+            تحديثات آمنة مع نسخ احتياطي تلقائي وإمكانية التحديث مباشرة أو من ملف محلي.
           </p>
         </div>
 
@@ -413,12 +442,12 @@ export default function UpdateSection() {
                 outline: 'none',
               }}
             >
-              <option value="stable" style={{ background: '#1e1e2e', color: '#fff' }}>Stable (مستقر)</option>
-              <option value="beta" style={{ background: '#1e1e2e', color: '#fff' }}>Beta (تجريبي)</option>
+              <option value="stable" style={{ background: '#1e1e2e', color: '#fff' }}>مستقر (Stable)</option>
+              <option value="beta" style={{ background: '#1e1e2e', color: '#fff' }}>تجريبي (Beta)</option>
             </select>
           </div>
           {updateStatus?.channel_migrated_from && (
-            <p role="status" style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>تم إيقاف القناة السابقة واختيار متابعة stable. الإصدار المثبّت لم يتغير.</p>
+            <p role="status" style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>تم تحديث قناة المتابعة. الإصدار المثبّت لم يتغير.</p>
           )}
 
           <span style={{ 
@@ -432,7 +461,7 @@ export default function UpdateSection() {
             gap: '0.35rem'
           }}>
             <ShieldCheck size={14} style={{ color: '#4ade80' }} />
-            <span>RSA-2048 Verified</span>
+            <span>تحديثات موثوقة ومفحوصة</span>
           </span>
         </div>
       </div>
@@ -529,7 +558,7 @@ export default function UpdateSection() {
               v{currentVersion || '0.0.0'}
             </div>
             <div style={{ fontSize: '0.72rem', color: '#10b981', fontWeight: 600, marginTop: '0.2rem' }}>
-              Rust + Tauri · قناة {(updateStatus?.installed_channel || ((updateStatus?.current_version || currentVersion || '').includes('-') ? 'beta' : 'stable')).toUpperCase()}
+              قناة {(updateStatus?.installed_channel || ((updateStatus?.current_version || currentVersion || '').includes('-') ? 'beta' : 'stable')).toUpperCase()}
             </div>
           </div>
 
@@ -552,7 +581,7 @@ export default function UpdateSection() {
                 color: updateStatus?.type === 'delta' ? '#60a5fa' : 'var(--text-muted)',
                 border: '1px solid rgba(255, 255, 255, 0.1)'
               }}>
-                {updateStatus?.type === 'delta' ? '📦 Delta (جزئي)' : '💿 Full (كامل)'}
+                {updateStatus?.type === 'delta' ? 'تحديث سريع' : 'تحديث كامل'}
               </span>
             </div>
           </div>
@@ -620,7 +649,7 @@ export default function UpdateSection() {
       {/* Terminal Live Logs */}
       {(applyingUpdate || rollingBack || updateLogs.length > 0) && (
         <div style={{ background: '#12131e', borderRadius: '8px', border: '1px solid #232538', padding: '0.85rem 1rem' }}>
-          <div style={{ fontSize: '0.75rem', color: '#94a3b8', marginBottom: '0.5rem', fontWeight: 600 }}>سجل العمليات المباشر (Update Live Log):</div>
+          <div style={{ fontSize: '0.75rem', color: '#94a3b8', marginBottom: '0.5rem', fontWeight: 600 }}>سجل التحديث المباشر:</div>
           <div style={{
             fontFamily: 'Consolas, monospace',
             fontSize: '0.8rem',
@@ -658,7 +687,7 @@ export default function UpdateSection() {
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
             <HeartPulse size={18} style={{ color: recoveryDiag?.problem_detected ? '#f87171' : '#4ade80' }} />
             <h4 style={{ margin: 0, fontSize: '0.95rem', color: recoveryDiag?.problem_detected ? '#f87171' : '#4ade80' }}>
-              نظام المعالجة الذاتية (Self-Healing & Fault Recovery)
+              فحص السلامة والمعالجة التلقائية
             </h4>
           </div>
           <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
@@ -668,7 +697,7 @@ export default function UpdateSection() {
               disabled={runningHealthCheck}
               className="btn btn-secondary btn-sm"
             >
-              <Activity size={14} className={runningHealthCheck ? 'spin' : ''} /> فحص السلامة (Health Check)
+              <Activity size={14} className={runningHealthCheck ? 'spin' : ''} /> فحص السلامة
             </button>
             <button
               type="button"
@@ -716,6 +745,121 @@ export default function UpdateSection() {
                 <Wrench size={14} /> إعادة تعيين حالة التحديث
               </button>
             )}
+          </div>
+        )}
+      </div>
+
+      {/* Local Update File Upload / Apply Card */}
+      <div style={{
+        padding: '1rem 1.25rem',
+        borderRadius: '10px',
+        background: 'var(--bg)',
+        border: '1px solid var(--border)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '0.75rem',
+      }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+          <div>
+            <h4 style={{ margin: 0, fontSize: '0.95rem', color: 'var(--text)' }}>تحديث من ملف محلي</h4>
+            <p style={{ margin: '0.2rem 0 0', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+              يمكنك اختيار ملف تحديث محفوظ على جهازك (حزمة سريعة <code dir="ltr">.xdelta</code> أو حزمة برنامج <code dir="ltr">.tar.zst</code> أو مثبّت كامل <code dir="ltr">.exe</code>) وسيتم فحصه وتطبيقه مع حفظ نسخة أمان تلقائية.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={pickingLocal || applyingUpdate || rollingBack}
+            onClick={async () => {
+              const picker = window.posRuntime?.pickUpdateFile
+              if (typeof picker !== 'function') {
+                toast.error('التحديث من ملف محلي متاح من تطبيق سطح المكتب فقط.')
+                return
+              }
+              setPickingLocal(true)
+              try {
+                const picked = await picker()
+                if (picked.error) {
+                  toast.error(picked.error)
+                  return
+                }
+                if (picked.cancelled || !picked.path) return
+                setPickedLocalUpdate(picked)
+              } finally {
+                setPickingLocal(false)
+              }
+            }}
+          >
+            {pickingLocal ? <span className="spinner" /> : <FileCode2 size={15} />}
+            اختيار ملف تحديث
+          </button>
+        </div>
+
+        {pickedLocalUpdate && !pickedLocalUpdate.cancelled && (
+          <div style={{
+            padding: '0.75rem 0.9rem',
+            borderRadius: '8px',
+            background: 'rgba(59, 130, 246, 0.08)',
+            border: '1px solid rgba(59, 130, 246, 0.28)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '0.75rem',
+          }}>
+            <div style={{ fontSize: '0.83rem', display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
+              <strong dir="ltr" style={{ textAlign: 'right' }}>{pickedLocalUpdate.filename}</strong>
+              <span style={{ color: 'var(--text-muted)' }}>
+                النوع: {pickedLocalUpdate.kind === 'xdelta' ? 'تحديث جزئي سريع (.xdelta)' : pickedLocalUpdate.kind === 'tar_zst' ? 'حزمة برنامج (.tar.zst)' : pickedLocalUpdate.kind === 'exe' ? 'مثبّت كامل (.exe)' : 'صيغة غير معروفة'}
+                {pickedLocalUpdate.detected_version ? ` · الإصدار: v${pickedLocalUpdate.detected_version}` : ''}
+                {pickedLocalUpdate.size_bytes ? ` · الحجم: ${(pickedLocalUpdate.size_bytes / 1024 / 1024).toFixed(2)} MB` : ''}
+              </span>
+            </div>
+            <div style={{ display: 'flex', gap: '0.45rem' }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={applyingUpdate || rollingBack || pickedLocalUpdate.kind === 'unknown'}
+                onClick={async () => {
+                  const applyLocal = window.posRuntime?.applyLocalUpdateFile
+                  if (typeof applyLocal !== 'function' || !pickedLocalUpdate.path) {
+                    toast.error('تعذر تشغيل مثبت التحديث المحلي.')
+                    return
+                  }
+                  const ok = await confirm(
+                    `تأكيد تثبيت التحديث من الملف «${pickedLocalUpdate.filename}»؟\n\nسيتم حفظ نسخة أمان تلقائية لبيانات متجرك ثم تطبيق التحديث وإعادة تشغيل البرنامج.`
+                  )
+                  if (!ok) return
+                  setApplyingUpdate(true)
+                  setUpdateLogs(['جاري حفظ نسخة أمان وفحص ملف التحديث المحلي...'])
+                  try {
+                    const outcome = await applyLocal(pickedLocalUpdate.path)
+                    if (!outcome.ok) {
+                      throw new Error(outcome.error || 'فشل تطبيق ملف التحديث المحلي.')
+                    }
+                    setUpdateLogs((prev) => [...prev, outcome.message || 'تم تجهيز التحديث المحلي بنجاح.'])
+                    toast.success(outcome.message || 'تم تجهيز التحديث المحلي؛ سيتم إعادة تشغيل البرنامج.')
+                    setPickedLocalUpdate(null)
+                  } catch (err) {
+                    setApplyingUpdate(false)
+                    const msg = err instanceof Error ? err.message : 'فشل تطبيق ملف التحديث المحلي.'
+                    setUpdateLogs((prev) => [...prev, msg])
+                    toast.error(msg)
+                  }
+                }}
+              >
+                {applyingUpdate ? <span className="spinner" /> : <Download size={14} />}
+                تثبيت الملف الآن
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={applyingUpdate}
+                onClick={() => setPickedLocalUpdate(null)}
+              >
+                إلغاء
+              </button>
+            </div>
           </div>
         )}
       </div>

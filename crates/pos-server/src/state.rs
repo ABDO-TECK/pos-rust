@@ -1,11 +1,12 @@
 use std::collections::{HashMap, VecDeque};
+use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use pos_core::{detect_channel, APP_VERSION};
 use pos_db::{generate_random_hex, PgPool};
-use pos_runtime::{QzSigner, RuntimePaths};
+use pos_runtime::{load_or_create_server_secret, QzSigner, RuntimePaths};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -61,6 +62,24 @@ impl ServerConfig {
         }
         if let Ok(val) = std::env::var("SECURE_COOKIES") {
             cfg.secure_cookies = matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "true");
+        }
+        cfg
+    }
+
+    /// Loads server configuration using a persistent per-device secret stored in `config_dir`
+    /// (unless `CSRF_SECRET` is explicitly overridden in the environment).
+    pub fn from_runtime(config_dir: &Path) -> Self {
+        let mut cfg = Self::from_env();
+        let has_env_secret = std::env::var("CSRF_SECRET")
+            .map(|s| s.trim().len() >= 32)
+            .unwrap_or(false);
+        if !has_env_secret {
+            match load_or_create_server_secret(config_dir) {
+                Ok(secret) => cfg.csrf_secret = secret,
+                Err(err) => {
+                    tracing::warn!("Falling back to ephemeral server secret: {err}");
+                }
+            }
         }
         cfg
     }
@@ -230,11 +249,10 @@ impl AppState {
         log_store.push(
             "server",
             "info",
-            "تم تشغيل خادم النظام المحلي وقاعدة البيانات PostgreSQL بنجاح",
+            "تم تشغيل النظام وتجهيز قاعدة البيانات بنجاح",
             serde_json::json!({
                 "version": APP_VERSION,
                 "channel": detect_channel(APP_VERSION).as_str(),
-                "database": "postgresql",
             }),
         );
         Self {
@@ -256,11 +274,10 @@ impl AppState {
         log_store.push(
             "server",
             "info",
-            "تم تشغيل خادم النظام المحلي وقاعدة البيانات PostgreSQL بنجاح",
+            "تم تشغيل النظام وتجهيز قاعدة البيانات بنجاح",
             serde_json::json!({
                 "version": APP_VERSION,
                 "channel": detect_channel(APP_VERSION).as_str(),
-                "database": "postgresql",
             }),
         );
         Self {

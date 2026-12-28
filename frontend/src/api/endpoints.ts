@@ -69,7 +69,28 @@ export const updateSaleStatus = (id: number | string, data: { status: string }) 
 export const deleteSale = (id: number | string) => api.delete<ApiResponse<null>>(`/sales/${id}`)
 
 // Inventory
-export const getInventory = (params?: ApiQueryParams) => api.get<ApiResponse<Product[]>>('/inventory', { params: { page: DEFAULT_PAGE, limit: DEFAULT_PAGE_SIZE, ...params } })
+export interface InventorySummary {
+  total_products: number
+  low_stock_count: number
+  out_of_stock_count: number
+  negative_stock_count: number
+  total_units: number
+  inventory_value: number
+}
+export interface InventoryListResponse extends ApiResponse<Product[]> {
+  summary?: InventorySummary
+  pagination?: {
+    type?: 'page' | 'cursor'
+    page?: number
+    per_page?: number
+    limit: number
+    total?: number
+    last_page?: number
+    pages?: number
+  }
+}
+export const getInventory = (params?: ApiQueryParams & { stock_status?: string }) =>
+  api.get<InventoryListResponse>('/inventory', { params: { page: DEFAULT_PAGE, limit: 20, ...params } })
 export const getLowStock = (params?: ApiQueryParams) => api.get<ApiResponse<Product[]>>('/inventory/low-stock', { params: { page: DEFAULT_PAGE, limit: DEFAULT_PAGE_SIZE, ...params } })
 export const adjustInventory = (id: number | string, data: { type: 'add' | 'subtract' | 'set'; quantity: number }) => api.put<ApiResponse<Product>>(`/inventory/${id}`, data)
 

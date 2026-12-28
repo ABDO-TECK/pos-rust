@@ -67,7 +67,7 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
   }
   return {
     api_base_url: '',
-    version: '0.1.0-beta.4',
+    version: '0.1.0-beta.5',
     channel: 'beta',
     runtime_mode: 'web',
   };
@@ -140,13 +140,54 @@ export async function initRuntimeBridge(): Promise<RuntimeInfo> {
           invoke<boolean>('set_desktop_session', { accessToken, refreshToken }),
         getDesktopSession: async () =>
           invoke<DesktopSession | null>('get_desktop_session'),
-        getDeltaCapability: async () => ({ capable: false, protocol: 1 }),
+        getDeltaCapability: async () => ({ capable: true, protocol: 2 }),
         enableLanAccess: async () => invoke('enable_lan_access'),
         disableLanAccess: async () => invoke('disable_lan_access'),
-        applyStagedDelta: async () => ({
-          ok: false,
-          error: 'التحديث التفاضلي متاح عبر مثبت الإصدار في المرحلة القادمة.',
-        }),
+        applyStagedDelta: async () => {
+          try {
+            return await invoke<UpdateApplyOutcome>('apply_online_update', {});
+          } catch (err) {
+            return { ok: false, error: String(err) };
+          }
+        },
+        pickUpdateFile: async () => {
+          try {
+            return await invoke<PickedUpdateFile>('pick_update_file');
+          } catch (err) {
+            return { cancelled: true, error: String(err) };
+          }
+        },
+        applyLocalUpdateFile: async (path: string) => {
+          try {
+            return await invoke<UpdateApplyOutcome>('apply_local_update_file', { path });
+          } catch (err) {
+            return { ok: false, error: String(err) };
+          }
+        },
+        applyOnlineUpdate: async (channel: 'stable' | 'beta') => {
+          try {
+            return await invoke<UpdateApplyOutcome>('apply_online_update', { channel });
+          } catch (err) {
+            return { ok: false, error: String(err) };
+          }
+        },
+        printer: {
+          listPrinters: async () => invoke<SystemPrinterInfo[]>('list_system_printers'),
+          printBitmap: async (payload: PrintBitmapPayload) =>
+            invoke<PrintJobResult>('print_bitmap_job', { payload }),
+          printPdf: async (payload: {
+            printer_name?: string | null;
+            pdf_base64: string;
+            job_name?: string;
+          }) => invoke<PrintJobResult>('print_pdf_job', { payload }),
+          openCashDrawer: async (printerName?: string | null) =>
+            invoke<PrintJobResult>('kick_cash_drawer', { printerName: printerName ?? null }),
+          printTestPage: async (printerName?: string | null, mode?: string | null) =>
+            invoke<PrintJobResult>('print_test_page_cmd', {
+              printerName: printerName ?? null,
+              mode: mode ?? null,
+            }),
+        },
       };
     }
 

@@ -103,7 +103,7 @@ export default function BackupSection() {
     <section className="card" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
       <SectionTitle icon={<Database size={16} />} label="النسخ الاحتياطي" />
       <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)', margin: 0 }}>
-        حفظ نسخة احتياطية كاملة من قاعدة البيانات بصيغة SQL في المكان الذي تختاره، أو استعادة نسخة سابقة من النظام الحالي أو من النظام القديم (MySQL).
+        احفظ نسخة احتياطية كاملة من بيانات متجرك في المكان الذي تختاره، أو استعد نسخة سابقة من هذا النظام أو من الإصدارات القديمة.
       </p>
       <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', margin: 0 }}>
         تتم عملية الاستعادة محلياً عبر تطبيق سطح المكتب فقط بعد حفظ نسخة أمان تلقائية من البيانات الحالية.

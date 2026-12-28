@@ -721,3 +721,172 @@ async fn stress_concurrent_crud_and_error_log_bounds() {
 
     cleanup_tables(&pool).await;
 }
+
+#[tokio::test]
+async fn stress_inventory_pagination_and_printers_burst() {
+    let Some(cfg) = DbConfig::from_env() else {
+        return;
+    };
+    let pool = connect_pool(&cfg).await.expect("connect db");
+    let mut lock_conn = pool.acquire().await.expect("acquire lock conn");
+    sqlx::query("SELECT pg_advisory_lock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await
+        .expect("advisory lock");
+
+    run_migrations(&pool).await.expect("migrate");
+    seed_defaults(&pool).await.expect("seed");
+    cleanup_tables(&pool).await;
+
+    let email = "stress_inv@test.local";
+    let pw = "StressInv!2026";
+    sqlx::query(
+        "INSERT INTO users (name, email, password, role, branch_id, force_password_change)
+         VALUES ('مدير مخزون', $1, $2, 'admin', 1, FALSE)",
+    )
+    .bind(email)
+    .bind(hash_password(pw).expect("hash"))
+    .execute(&pool)
+    .await
+    .expect("insert user");
+
+    // Seed 30 products: 10 out/negative, 10 low, 10 healthy
+    for i in 0..30 {
+        let qty = if i < 10 {
+            if i < 3 {
+                -2
+            } else {
+                0
+            }
+        } else if i < 20 {
+            2
+        } else {
+            25
+        };
+        sqlx::query(
+            "INSERT INTO products (name, barcode, price, cost, quantity, low_stock_threshold, branch_id)
+             VALUES ($1, $2, 20.0, 10.0, $3, 5, 1)",
+        )
+        .bind(format!("منتج مخزون {i}"))
+        .bind(format!("INV-STRESS-{i}"))
+        .bind(Decimal::from(qty))
+        .execute(&pool)
+        .await
+        .expect("seed product");
+    }
+
+    let server_cfg = ServerConfig {
+        csrf_secret: "stress-inv-csrf-secret-0123456789abcdef".to_string(),
+        token_lifetime_secs: 3600,
+        refresh_token_lifetime_secs: 86_400,
+        secure_cookies: false,
+        rate_limit_enabled: false,
+    };
+    let app = build_router(AppState::with_db(pool.clone(), server_cfg));
+
+    let (st, csrf_headers, csrf_body) =
+        send_json(&app, Method::GET, "/api/v1/csrf-cookie", None, None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let xsrf = csrf_body["data"]["csrf_token"]
+        .as_str()
+        .expect("csrf")
+        .to_string();
+    let cookie = merge_cookies("", &csrf_headers);
+
+    let (st, login_headers, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/login",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({ "email": email, "password": pw })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let cookie = merge_cookies(&cookie, &login_headers);
+
+    let workers = 20usize;
+    let barrier = Arc::new(Barrier::new(workers));
+    let mut set = JoinSet::new();
+    let start = Instant::now();
+
+    for i in 0..workers {
+        let app_c = app.clone();
+        let cookie_c = cookie.clone();
+        let barrier_c = Arc::clone(&barrier);
+        set.spawn(async move {
+            barrier_c.wait().await;
+            match i % 4 {
+                0 => {
+                    let (st, _, body) = send_json(
+                        &app_c,
+                        Method::GET,
+                        "/api/v1/inventory?page=1&limit=10&stock_status=all",
+                        Some(&cookie_c),
+                        None,
+                        None,
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+                    assert_eq!(body["data"].as_array().expect("rows").len(), 10);
+                    assert_eq!(body["summary"]["total_products"], 30);
+                    assert_eq!(body["summary"]["low_stock_count"], 20);
+                    assert_eq!(body["summary"]["out_of_stock_count"], 10);
+                    assert_eq!(body["summary"]["negative_stock_count"], 3);
+                    assert_eq!(body["pagination"]["last_page"], 3);
+                }
+                1 => {
+                    let (st, _, body) = send_json(
+                        &app_c,
+                        Method::GET,
+                        "/api/v1/inventory?page=1&limit=20&stock_status=low&sort=qty_asc",
+                        Some(&cookie_c),
+                        None,
+                        None,
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+                    assert_eq!(body["data"].as_array().expect("rows").len(), 20);
+                    assert_eq!(body["pagination"]["total"], 20);
+                }
+                2 => {
+                    let (st, _, body) = send_json(
+                        &app_c,
+                        Method::GET,
+                        "/api/v1/inventory?page=1&limit=20&stock_status=out",
+                        Some(&cookie_c),
+                        None,
+                        None,
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+                    assert_eq!(body["data"].as_array().expect("rows").len(), 10);
+                    assert_eq!(body["pagination"]["total"], 10);
+                }
+                _ => {
+                    let (st, _, body) = send_json(
+                        &app_c,
+                        Method::GET,
+                        "/api/v1/printers",
+                        Some(&cookie_c),
+                        None,
+                        None,
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+                    assert_eq!(body["data"]["engine"], "pos-native-print");
+                }
+            }
+        });
+    }
+
+    while let Some(res) = set.join_next().await {
+        res.expect("join inv/printer stress task");
+    }
+    assert!(
+        start.elapsed() < Duration::from_secs(15),
+        "inventory pagination stress exceeded 15s SLO"
+    );
+
+    cleanup_tables(&pool).await;
+}

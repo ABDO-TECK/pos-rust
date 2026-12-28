@@ -1,7 +1,10 @@
 pub mod backup;
+pub mod delta_updater;
 pub mod firewall;
 pub mod postgres;
+pub mod printer;
 pub mod qz_signing;
+pub mod session_store;
 pub mod tls;
 pub mod updater;
 
@@ -13,9 +16,26 @@ pub use backup::{
     create_backup_bytes, list_backups, perform_factory_reset, restore_backup_file,
     BackupSnapshotInfo,
 };
+pub use delta_updater::{
+    apply_staged_directory_with_rollback, apply_vcdiff_delta, decompress_zstd_to_file,
+    directory_manifest_sha256, download_and_stage_github_update, extract_app_payload_tar,
+    file_sha256_hex, find_xdelta3, inspect_local_update_file, pack_app_payload_tar,
+    spawn_windows_update_handoff, stage_update_package, LocalUpdateInspection, LocalUpdateKind,
+    PackedPayloadInfo, StagedUpdateInfo, UpdateApplyOutcome, APP_TARGETS,
+};
 pub use firewall::{configure_lan_firewall, remove_lan_firewall};
 pub use postgres::{ManagedPostgres, PgBinaries};
+pub use printer::{
+    build_test_receipt_mono1, encode_mono1_to_escpos_raster, list_printers, mono1_to_bgra,
+    open_cash_drawer, print_bitmap, print_pdf, print_test_page, rgba_to_bgra, rgba_to_mono1,
+    validate_printer_name, PrintBitmapRequest, PrintJobResult, PrintPdfRequest, SystemPrinterInfo,
+    CASH_DRAWER_KICK_CMD,
+};
 pub use qz_signing::{normalize_qz_digest, QzSigner};
+pub use session_store::{
+    clear_desktop_session, load_desktop_session, load_or_create_server_secret,
+    save_desktop_session, secret_fingerprint, PersistedDesktopSession,
+};
 pub use tls::LanTlsMaterial;
 pub use updater::{
     check_github_release, compare_versions, is_newer_version, normalized_installed_channel,

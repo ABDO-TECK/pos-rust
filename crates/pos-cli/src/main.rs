@@ -11,7 +11,10 @@ use pos_db::{
     process_next_job, reset_password_by_email, run_migrations, seed_defaults, verify_database,
     DbConfig,
 };
-use pos_runtime::{ManagedPostgres, PostgresMode, QzSigner, RuntimePaths};
+use pos_runtime::{
+    file_sha256_hex, pack_app_payload_tar, stage_update_package, ManagedPostgres, PostgresMode,
+    QzSigner, RuntimePaths,
+};
 use pos_server::{build_router_with_spa, serve_router, AppState, ServerConfig};
 use serde::Deserialize;
 
@@ -371,7 +374,7 @@ async fn main() -> ExitCode {
             let qz_signer = QzSigner::load_or_generate(&paths.config_dir)
                 .ok()
                 .map(Arc::new);
-            let server_cfg = ServerConfig::from_env();
+            let server_cfg = ServerConfig::from_runtime(&paths.config_dir);
             let state = AppState::with_runtime(
                 pool.clone(),
                 server_cfg,
@@ -438,9 +441,97 @@ async fn main() -> ExitCode {
                 }
             }
         }
+        "verify-delta" => {
+            let install_dir = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--install-dir="))
+                .map(PathBuf::from);
+            let delta_file = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--delta="))
+                .map(PathBuf::from);
+            let payload_zst = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--payload-zst="))
+                .map(PathBuf::from);
+            let expected_tar_sha = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--expected-tar-sha256="));
+            let expected_src_sha = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--expected-source-sha256="));
+
+            let Some(install_dir) = install_dir else {
+                eprintln!("Usage: pos-cli verify-delta --install-dir=<dir> [--delta=<file.xdelta> | --payload-zst=<file.tar.zst>] [--expected-tar-sha256=<hex>]");
+                return ExitCode::from(2);
+            };
+            let work = std::env::temp_dir().join(format!("pos-verify-delta-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&work);
+            if let Err(err) = std::fs::create_dir_all(&work) {
+                eprintln!("Failed to create work dir: {err}");
+                return ExitCode::FAILURE;
+            }
+
+            let res = if let Some(delta_path) = delta_file {
+                stage_update_package(
+                    &delta_path,
+                    &install_dir,
+                    &work,
+                    None,
+                    expected_src_sha,
+                    expected_tar_sha,
+                )
+            } else if let Some(zst_path) = payload_zst {
+                stage_update_package(&zst_path, &install_dir, &work, None, None, expected_tar_sha)
+            } else {
+                let packed_tar = work.join("packed.tar");
+                match pack_app_payload_tar(&install_dir, &packed_tar) {
+                    Ok(info) => {
+                        let verified_sha = file_sha256_hex(&packed_tar).unwrap_or_default();
+                        let _ = std::fs::remove_dir_all(&work);
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "ok": true,
+                                "action": "pack-payload",
+                                "files": info.files,
+                                "size": info.size,
+                                "sha256": verified_sha,
+                            })
+                        );
+                        return ExitCode::SUCCESS;
+                    }
+                    Err(err) => Err(err),
+                }
+            };
+
+            let _ = std::fs::remove_dir_all(&work);
+            match res {
+                Ok(staged) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "ok": true,
+                            "action": "verify-delta",
+                            "kind": staged.kind,
+                            "version": staged.version,
+                            "files_extracted": staged.files_extracted,
+                            "source_tar_sha256": staged.source_tar_sha256,
+                            "target_tar_sha256": staged.target_tar_sha256,
+                        }))
+                        .expect("serialize verify-delta")
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("verify-delta failed: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         other => {
             eprintln!(
-                "Unknown command: {other}. Available: version, status, migrate, seed, initialize-admin, reset-password, verify-db, process-jobs, serve, smoke-embedded"
+                "Unknown command: {other}. Available: version, status, migrate, seed, initialize-admin, reset-password, verify-db, process-jobs, serve, smoke-embedded, verify-delta"
             );
             ExitCode::from(2)
         }

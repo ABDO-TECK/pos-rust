@@ -3,10 +3,13 @@ import { persist } from 'zustand/middleware'
 import { login as loginApi, logout as logoutApi, getCsrfCookie, getMe } from '../api/endpoints'
 import {
   clearDesktopAuthState,
+  getDesktopAccessToken,
+  getDesktopRefreshToken,
   registerForcePasswordChangeHandler,
   setCsrfPair,
   setDesktopTokens,
 } from '../api/axios'
+import { isDesktopRuntime } from '../runtime/bridge'
 
 interface User {
   id: number
@@ -87,6 +90,11 @@ const useAuthStore = create<AuthState>()(
       },
 
       refreshSession: async () => {
+        if (isDesktopRuntime() && !getDesktopAccessToken() && !getDesktopRefreshToken()) {
+          await clearOfflineCache()
+          set({ user: null, token: null, isAuthenticated: false, sessionRefreshRequired: false })
+          return
+        }
         try {
           const res = await getMe()
           const user = res.data.data as unknown as User

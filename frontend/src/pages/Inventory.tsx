@@ -1,103 +1,364 @@
-import { useState, useEffect, useRef } from 'react'
-
-import { AlertTriangle, Warehouse, Search, Pencil, X, Coins, Box } from 'lucide-react'
-import { getInventory, getLowStock, adjustInventory } from '../api/endpoints'
-import { formatCurrency, formatNumber } from '../utils/formatters'
+import { useState, useEffect, useRef, useCallback } from 'react'
+import { AlertTriangle, Warehouse, Search, Pencil, X, Coins, Box, ChevronDown, ChevronUp, PackageX, RefreshCw } from 'lucide-react'
 import toast from 'react-hot-toast'
+import { getInventory, getLowStock, adjustInventory, type InventorySummary } from '../api/endpoints'
+import { formatCurrency, formatNumber } from '../utils/formatters'
 import { extractApiError } from '../utils/apiError'
 import IconBadge from '../components/common/IconBadge'
 import NumericInput from '../components/forms/NumericInput'
+import Pagination from '../components/Pagination'
+import styles from './Inventory.module.css'
+
+type StockFilter = 'all' | 'low' | 'out' | 'healthy'
+type SortOption = 'id_desc' | 'qty_asc' | 'qty_desc' | 'name_asc'
+type AdjustType = 'set' | 'add' | 'subtract'
+
+function formatQty(qty: number, unitType?: string): string {
+  if (unitType === 'weight') return `${qty.toFixed(3)} كجم`
+  if (unitType === 'liter') return `${qty.toFixed(2)} لتر`
+  return `${formatNumber(qty)} قطعة`
+}
 
 export default function Inventory() {
   const [products, setProducts] = useState<any[]>([])
-  const [lowStock, setLowStock] = useState<any[]>([])
-  const [search, setSearch]     = useState('')
-  const [loading, setLoading]   = useState(false)
+  const [urgentPreview, setUrgentPreview] = useState<any[]>([])
+  const [showPreview, setShowPreview] = useState(false)
+  const [summary, setSummary] = useState<InventorySummary>({
+    total_products: 0,
+    low_stock_count: 0,
+    out_of_stock_count: 0,
+    negative_stock_count: 0,
+    total_units: 0,
+    inventory_value: 0,
+  })
+  const [search, setSearch] = useState('')
+  const [stockStatus, setStockStatus] = useState<StockFilter>('all')
+  const [sort, setSort] = useState<SortOption>('id_desc')
+  const [page, setPage] = useState(1)
+  const [perPage, setPerPage] = useState(20)
+  const [totalItems, setTotalItems] = useState(0)
+  const [lastPage, setLastPage] = useState(1)
+  const [loading, setLoading] = useState(false)
+
   const [editModal, setEditModal] = useState<any>(null)
-  const [newQty, setNewQty]     = useState(0)
-  const searchTimer             = useRef<any>(null)
+  const [adjustType, setAdjustType] = useState<AdjustType>('set')
+  const [adjustValue, setAdjustValue] = useState(0)
+  const [savingAdjust, setSavingAdjust] = useState(false)
 
-  const searchRef = useRef('')
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const queryRef = useRef({ search: '', stockStatus: 'all' as StockFilter, sort: 'id_desc' as SortOption, page: 1, perPage: 20 })
 
-  const load = async (s = '', showLoader = true) => {
+  const load = useCallback(async (showLoader = true, override?: Partial<typeof queryRef.current>) => {
+    const q = { ...queryRef.current, ...override }
+    queryRef.current = q
     if (showLoader) setLoading(true)
     try {
-      const [invRes, lowRes] = await Promise.all([getInventory({ search: s }), getLowStock()])
-      const d = invRes.data
-      setProducts(Array.isArray(d.data) ? d.data : ((d as any).data?.data ?? []))
-      const l = lowRes.data
-      setLowStock(Array.isArray(l.data) ? l.data : ((l as any).data?.data ?? []))
-    } catch (err) { if (showLoader) toast.error('فشل تحميل المخزون') 
-    }
-    finally { 
-      if (showLoader) setLoading(false) 
-    }
-  }
+      const [invRes, lowRes] = await Promise.all([
+        getInventory({
+          search: q.search || undefined,
+          page: q.page,
+          limit: q.perPage,
+          stock_status: q.stockStatus === 'all' ? undefined : q.stockStatus,
+          sort: q.sort,
+        }),
+        getLowStock({ page: 1, limit: 5 }),
+      ])
 
-  useEffect(() => { 
-    load('', true) 
-    const intervalId = setInterval(() => {
-      load(searchRef.current, false)
-    }, 10000)
-    return () => clearInterval(intervalId)
+      const payload = invRes.data
+      const rows = Array.isArray(payload.data) ? payload.data : []
+      setProducts(rows)
+      if (payload.summary) {
+        setSummary(payload.summary)
+      }
+      const pag = payload.pagination
+      setTotalItems(pag?.total ?? rows.length)
+      setLastPage(Math.max(1, pag?.last_page ?? pag?.pages ?? 1))
+
+      const lowRows = Array.isArray(lowRes.data?.data) ? lowRes.data.data : []
+      setUrgentPreview(lowRows.slice(0, 5))
+    } catch {
+      if (showLoader) toast.error('فشل تحميل المخزون')
+    } finally {
+      if (showLoader) setLoading(false)
+    }
   }, [])
+
+  useEffect(() => {
+    void load(true)
+    const intervalId = setInterval(() => {
+      void load(false)
+    }, 15000)
+    return () => {
+      clearInterval(intervalId)
+      if (searchTimer.current) clearTimeout(searchTimer.current)
+    }
+  }, [load])
 
   const handleSearch = (val: string) => {
     setSearch(val)
-    searchRef.current = val
-    clearTimeout(searchTimer.current)
-    searchTimer.current = setTimeout(() => load(val, true), 400)
+    setPage(1)
+    if (searchTimer.current) clearTimeout(searchTimer.current)
+    searchTimer.current = setTimeout(() => {
+      void load(true, { search: val, page: 1 })
+    }, 350)
   }
 
+  const handleStatusChange = (next: StockFilter) => {
+    setStockStatus(next)
+    setPage(1)
+    const nextSort: SortOption = next === 'low' || next === 'out' ? 'qty_asc' : sort
+    if (nextSort !== sort) setSort(nextSort)
+    void load(true, { stockStatus: next, page: 1, sort: nextSort })
+  }
+
+  const handleSortChange = (next: SortOption) => {
+    setSort(next)
+    setPage(1)
+    void load(true, { sort: next, page: 1 })
+  }
+
+  const handlePerPageChange = (next: number) => {
+    setPerPage(next)
+    setPage(1)
+    void load(true, { perPage: next, page: 1 })
+  }
+
+  const handlePageChange = (nextPage: number) => {
+    const safe = Math.max(1, Math.min(lastPage, nextPage))
+    setPage(safe)
+    void load(true, { page: safe })
+  }
+
+  const openAdjustModal = (product: any) => {
+    setEditModal(product)
+    setAdjustType('set')
+    setAdjustValue(Math.max(0, Number(product.quantity) || 0))
+  }
+
+  const computedPreviewQty = editModal
+    ? (() => {
+        const cur = Number(editModal.quantity) || 0
+        if (adjustType === 'add') return cur + adjustValue
+        if (adjustType === 'subtract') return cur - adjustValue
+        return adjustValue
+      })()
+    : 0
+
   const handleAdjust = async () => {
+    if (!editModal) return
+    if (computedPreviewQty < 0) {
+      toast.error('الكمية الناتجة لا يمكن أن تكون سالبة')
+      return
+    }
+    setSavingAdjust(true)
     try {
-      await adjustInventory(editModal.id, { type: 'set', quantity: newQty })
-      toast.success('تم تحديث الكمية')
+      await adjustInventory(editModal.id, { type: adjustType, quantity: adjustValue })
+      toast.success('تم تحديث الكمية بنجاح')
       setEditModal(null)
-      load(search)
+      void load(true)
     } catch (err) {
-      toast.error(extractApiError(err, 'حدث خطأ'))
+      toast.error(extractApiError(err, 'حدث خطأ أثناء تحديث الكمية'))
+    } finally {
+      setSavingAdjust(false)
     }
   }
 
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-      <h2 style={{ fontWeight: 700 }}>إدارة المخزون</h2>
+  const startIndex = totalItems === 0 ? 0 : (page - 1) * perPage + 1
+  const endIndex = Math.min(totalItems, page * perPage)
+  const healthyCount = Math.max(0, summary.total_products - summary.low_stock_count)
 
-      {/* Low stock alert */}
-      {lowStock.length > 0 && (
-        <div style={{ background: '#fef9c3', border: '1px solid #fbbf24', borderRadius: 'var(--radius)', padding: '0.75rem 1rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 700, color: '#92400e', marginBottom: '0.5rem' }}>
-            <AlertTriangle size={18} /> {formatNumber(lowStock.length)} منتج بمخزون منخفض
+  return (
+    <div className={styles.page}>
+      <div className={styles.header}>
+        <div>
+          <h2 className={styles.title}>إدارة المخزون</h2>
+          <p className={styles.subtitle}>متابعة الكميات وتنبيهات النفاد وتعديل الأرصدة بسرعة</p>
+        </div>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => void load(true)} disabled={loading}>
+          <RefreshCw size={14} className={loading ? 'spin' : ''} /> تحديث
+        </button>
+      </div>
+
+      {/* Compact theme-aware low-stock banner (never dumps 50+ chips inline) */}
+      {summary.low_stock_count > 0 && (
+        <div className={styles.alertBanner}>
+          <div className={styles.alertTop}>
+            <div className={styles.alertInfo}>
+              <span className={styles.alertIcon}>
+                <AlertTriangle size={18} />
+              </span>
+              <div>
+                <div className={styles.alertTitle}>
+                  يوجد {formatNumber(summary.low_stock_count)} منتج يحتاج إعادة تزويد
+                </div>
+                <div className={styles.alertMeta}>
+                  منها {formatNumber(summary.out_of_stock_count)} منتج نفد أو برصيد سالب
+                  {summary.negative_stock_count > 0 ? ` (${formatNumber(summary.negative_stock_count)} برصيد سالب)` : ''}
+                </div>
+              </div>
+            </div>
+            <div className={styles.alertActions}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => handleStatusChange(stockStatus === 'low' ? 'all' : 'low')}
+              >
+                {stockStatus === 'low' ? 'عرض جميع المنتجات' : 'تصفية المنخفضة'}
+              </button>
+              {urgentPreview.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setShowPreview((prev) => !prev)}
+                >
+                  {showPreview ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                  {showPreview ? 'إخفاء المعاينة' : 'أكثر المنتجات احتياجاً'}
+                </button>
+              )}
+            </div>
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-            {lowStock.map((p) => (
-              <span key={p.id} className="badge badge-yellow">{p.name} ({formatNumber(p.quantity)})</span>
-            ))}
-          </div>
+
+          {showPreview && urgentPreview.length > 0 && (
+            <div className={styles.previewChips}>
+              {urgentPreview.map((p) => {
+                const qty = Number(p.quantity) || 0
+                return (
+                  <span
+                    key={p.id}
+                    className={`${styles.previewChip} ${qty <= 0 ? styles.previewChipDanger : ''}`}
+                  >
+                    <span>{p.name}</span>
+                    <span dir="ltr">({formatNumber(qty)})</span>
+                  </span>
+                )
+              })}
+            </div>
+          )}
         </div>
       )}
 
-      {/* Search */}
-      <div className="card" style={{ padding: '0.75rem' }}>
-        <div style={{ position: 'relative' }}>
-          <Search size={18} style={{ position: 'absolute', top: '50%', transform: 'translateY(-50%)', right: '0.75rem', color: 'var(--text-muted)' }} />
-          <input className="input" style={{ paddingRight: '2.5rem' }} placeholder="بحث..." value={search}
-            onChange={(e) => handleSearch(e.target.value)} />
+      {/* Branch-wide summary stats */}
+      <div className={styles.statsGrid}>
+        <StatCard
+          icon={<IconBadge icon={Warehouse} color="secondary" shape="circle" size={16} badgeSize={32} />}
+          label="إجمالي المنتجات"
+          value={formatNumber(summary.total_products)}
+        />
+        <StatCard
+          icon={<IconBadge icon={AlertTriangle} color={summary.low_stock_count > 0 ? 'warning' : 'muted'} shape="circle" size={16} badgeSize={32} />}
+          label="مخزون منخفض"
+          value={formatNumber(summary.low_stock_count)}
+          color={summary.low_stock_count > 0 ? '#f59e0b' : undefined}
+        />
+        <StatCard
+          icon={<IconBadge icon={PackageX} color={summary.out_of_stock_count > 0 ? 'danger' : 'muted'} shape="circle" size={16} badgeSize={32} />}
+          label="نفد أو سالب"
+          value={formatNumber(summary.out_of_stock_count)}
+          color={summary.out_of_stock_count > 0 ? '#ef4444' : undefined}
+        />
+        <StatCard
+          icon={<IconBadge icon={Box} color="primary" shape="circle" size={16} badgeSize={32} />}
+          label="إجمالي الوحدات"
+          value={formatNumber(summary.total_units)}
+        />
+        <StatCard
+          icon={<IconBadge icon={Coins} color="warning" shape="circle" size={16} badgeSize={32} />}
+          label="قيمة المخزون"
+          value={formatCurrency(summary.inventory_value)}
+        />
+      </div>
+
+      {/* Search + filter tabs + sort + page size */}
+      <div className={`card ${styles.toolbar}`}>
+        <div className={styles.toolbarRow}>
+          <div className={styles.searchWrap}>
+            <Search size={18} className={styles.searchIcon} />
+            <input
+              className={`input ${styles.searchInput}`}
+              placeholder="بحث باسم المنتج أو الباركود..."
+              value={search}
+              onChange={(e) => handleSearch(e.target.value)}
+            />
+            {search && (
+              <button
+                type="button"
+                className={styles.clearSearchBtn}
+                onClick={() => handleSearch('')}
+                aria-label="مسح البحث"
+              >
+                <X size={16} />
+              </button>
+            )}
+          </div>
+
+          <div className={styles.controls}>
+            <select
+              className={`input ${styles.selectCompact}`}
+              value={sort}
+              onChange={(e) => handleSortChange(e.target.value as SortOption)}
+              aria-label="ترتيب المنتجات"
+            >
+              <option value="id_desc">الأحدث إضافة</option>
+              <option value="qty_asc">الأقل كمية أولاً</option>
+              <option value="qty_desc">الأعلى كمية أولاً</option>
+              <option value="name_asc">الاسم (أ-ي)</option>
+            </select>
+
+            <select
+              className={`input ${styles.selectCompact}`}
+              style={{ minWidth: '115px' }}
+              value={perPage}
+              onChange={(e) => handlePerPageChange(Number(e.target.value))}
+              aria-label="عدد الصفوف"
+            >
+              <option value={20}>20 / صفحة</option>
+              <option value={50}>50 / صفحة</option>
+              <option value={100}>100 / صفحة</option>
+            </select>
+          </div>
+        </div>
+
+        <div className={styles.filterTabs} role="tablist" aria-label="تصفية حالة المخزون">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={stockStatus === 'all'}
+            className={`${styles.filterTab} ${stockStatus === 'all' ? styles.filterTabActive : ''}`}
+            onClick={() => handleStatusChange('all')}
+          >
+            الكل <span className={styles.tabCount}>{formatNumber(summary.total_products)}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={stockStatus === 'low'}
+            className={`${styles.filterTab} ${stockStatus === 'low' ? styles.filterTabActive : ''}`}
+            onClick={() => handleStatusChange('low')}
+          >
+            مخزون منخفض <span className={styles.tabCount}>{formatNumber(summary.low_stock_count)}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={stockStatus === 'out'}
+            className={`${styles.filterTab} ${stockStatus === 'out' ? styles.filterTabActive : ''}`}
+            onClick={() => handleStatusChange('out')}
+          >
+            نفد / سالب <span className={styles.tabCount}>{formatNumber(summary.out_of_stock_count)}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={stockStatus === 'healthy'}
+            className={`${styles.filterTab} ${stockStatus === 'healthy' ? styles.filterTabActive : ''}`}
+            onClick={() => handleStatusChange('healthy')}
+          >
+            جيد <span className={styles.tabCount}>{formatNumber(healthyCount)}</span>
+          </button>
         </div>
       </div>
 
-      {/* Stats */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.75rem' }}>
-        <StatCard icon={<IconBadge icon={Warehouse} color="secondary" shape="circle" size={16} badgeSize={32} />} label="إجمالي المنتجات" value={formatNumber(products.length)} />
-        <StatCard icon={<IconBadge icon={AlertTriangle} color={lowStock.length > 0 ? 'warning' : 'muted'} shape="circle" size={16} badgeSize={32} />} label="مخزون منخفض" value={formatNumber(lowStock.length)} color={lowStock.length > 0 ? 'var(--warning)' : undefined} />
-        <StatCard icon={<IconBadge icon={Box} color="primary" shape="circle" size={16} badgeSize={32} />} label="إجمالي الوحدات"
-          value={formatNumber(products.reduce((s, p) => s + Number(p.quantity), 0))} />
-        <StatCard icon={<IconBadge icon={Coins} color="warning" shape="circle" size={16} badgeSize={32} />} label="قيمة المخزون"
-          value={formatCurrency(products.reduce((s, p) => s + Number(p.quantity) * Number(p.cost), 0))} />
-      </div>
-
-      {/* Table */}
+      {/* Table + pagination */}
       <div className="card">
         <div className="table-wrapper">
           <table>
@@ -114,70 +375,140 @@ export default function Inventory() {
             </thead>
             <tbody>
               {loading ? (
-                <tr><td colSpan={7} style={{ textAlign: 'center', padding: '2rem' }}><span className="spinner" /></td></tr>
-              ) : products.map((p) => {
-                const isNeg = p.quantity < 0
-                const isOut = p.quantity === 0
-                const isLow = p.quantity > 0 && p.quantity <= p.low_stock_threshold
-                return (
-                  <tr key={p.id}>
-                    <td style={{ fontWeight: 600 }}>{p.name}</td>
-                    <td><code style={{ fontSize: '0.8rem' }}>{p.barcode}</code></td>
-                    <td style={{ fontWeight: 700, fontSize: '1rem', color: isNeg ? '#ef4444' : undefined }}>
-                      {p.unit_type === 'weight' 
-                        ? `${parseFloat(p.quantity).toFixed(3)} كجم`
-                        : p.unit_type === 'liter'
-                        ? `${parseFloat(p.quantity).toFixed(2)} لتر`
-                        : `${formatNumber(p.quantity)} قطعة`
-                      }
-                    </td>
-                    <td>
-                      {p.unit_type === 'weight' 
-                        ? `${parseFloat(p.low_stock_threshold).toFixed(3)} كجم`
-                        : p.unit_type === 'liter'
-                        ? `${parseFloat(p.low_stock_threshold).toFixed(2)} لتر`
-                        : `${formatNumber(p.low_stock_threshold)} قطعة`
-                      }
-                    </td>
-                    <td>
-                      {isNeg ? <span className="badge badge-red">سالب</span>
-                        : isOut ? <span className="badge badge-red">نفد</span>
-                        : isLow ? <span className="badge badge-yellow">منخفض</span>
-                        : <span className="badge badge-green">جيد</span>}
-                    </td>
-                    <td>{formatCurrency(p.quantity * p.cost)}</td>
-                    <td>
-                      <button className="btn btn-ghost btn-sm" onClick={() => { setEditModal(p); setNewQty(parseFloat(p.quantity) || 0) }}>
-                        <Pencil size={13} /> تعديل
-                      </button>
-                    </td>
-                  </tr>
-                )
-              })}
+                <tr>
+                  <td colSpan={7} style={{ textAlign: 'center', padding: '2.5rem' }}>
+                    <span className="spinner" />
+                  </td>
+                </tr>
+              ) : products.length === 0 ? (
+                <tr>
+                  <td colSpan={7}>
+                    <div className={styles.emptyState}>
+                      <Warehouse size={32} />
+                      <strong>لا توجد منتجات مطابقة</strong>
+                      <span>جرّب تغيير نص البحث أو اختيار تصفية أخرى</span>
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                products.map((p) => {
+                  const qty = Number(p.quantity) || 0
+                  const threshold = Number(p.low_stock_threshold) || 0
+                  const isNeg = qty < 0
+                  const isOut = qty === 0
+                  const isLow = qty > 0 && qty <= threshold
+                  return (
+                    <tr key={p.id}>
+                      <td style={{ fontWeight: 600 }}>{p.name}</td>
+                      <td><code style={{ fontSize: '0.8rem' }}>{p.barcode || '—'}</code></td>
+                      <td style={{ fontWeight: 700, fontSize: '0.96rem', color: isNeg || isOut ? '#ef4444' : isLow ? '#f59e0b' : undefined }}>
+                        {formatQty(qty, p.unit_type)}
+                      </td>
+                      <td>{formatQty(threshold, p.unit_type)}</td>
+                      <td>
+                        {isNeg ? (
+                          <span className={`${styles.statusPill} ${styles.statusOut}`}>سالب</span>
+                        ) : isOut ? (
+                          <span className={`${styles.statusPill} ${styles.statusOut}`}>نفد</span>
+                        ) : isLow ? (
+                          <span className={`${styles.statusPill} ${styles.statusLow}`}>منخفض</span>
+                        ) : (
+                          <span className={`${styles.statusPill} ${styles.statusHealthy}`}>جيد</span>
+                        )}
+                      </td>
+                      <td>{formatCurrency(qty * (Number(p.cost) || 0))}</td>
+                      <td>
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => openAdjustModal(p)}>
+                          <Pencil size={13} /> تعديل
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })
+              )}
             </tbody>
           </table>
         </div>
+
+        <div className={styles.tableFooter}>
+          <span className={styles.rangeText}>
+            عرض {formatNumber(startIndex)} – {formatNumber(endIndex)} من أصل {formatNumber(totalItems)} منتج
+          </span>
+          <Pagination current={page} total={lastPage} onPage={handlePageChange} />
+        </div>
       </div>
 
-      {/* Edit modal */}
+      {/* Adjust modal with set / add / subtract */}
       {editModal && (
         <div className="modal-overlay" onClick={(e) => e.target === e.currentTarget && setEditModal(null)}>
-          <div className="modal" style={{ maxWidth: '380px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '1rem' }}>
-              <h3 style={{ fontWeight: 700 }}>تعديل الكمية</h3>
-              <button className="btn btn-ghost btn-icon" onClick={() => setEditModal(null)}><X size={18} /></button>
+          <div className="modal" style={{ maxWidth: '410px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+              <h3 style={{ fontWeight: 700, margin: 0 }}>تعديل كمية المخزون</h3>
+              <button type="button" className="btn btn-ghost btn-icon" onClick={() => setEditModal(null)}>
+                <X size={18} />
+              </button>
             </div>
-            <p style={{ marginBottom: '1rem', color: 'var(--text-muted)' }}>المنتج: <strong>{editModal.name}</strong></p>
-            <label style={{ fontSize: '0.85rem', fontWeight: 600, display: 'block', marginBottom: '0.4rem' }}>الكمية الجديدة</label>
+
+            <p style={{ marginBottom: '0.85rem', color: 'var(--text-muted)', fontSize: '0.9rem' }}>
+              المنتج: <strong style={{ color: 'var(--text)' }}>{editModal.name}</strong>
+              <br />
+              الكمية الحالية: <strong style={{ color: 'var(--text)' }}>{formatQty(Number(editModal.quantity) || 0, editModal.unit_type)}</strong>
+            </p>
+
+            <div className={styles.adjustTabs}>
+              <button
+                type="button"
+                className={`${styles.adjustTab} ${adjustType === 'set' ? styles.adjustTabActive : ''}`}
+                onClick={() => { setAdjustType('set'); setAdjustValue(Math.max(0, Number(editModal.quantity) || 0)) }}
+              >
+                تعيين مباشر
+              </button>
+              <button
+                type="button"
+                className={`${styles.adjustTab} ${adjustType === 'add' ? styles.adjustTabActive : ''}`}
+                onClick={() => { setAdjustType('add'); setAdjustValue(0) }}
+              >
+                إضافة (+)
+              </button>
+              <button
+                type="button"
+                className={`${styles.adjustTab} ${adjustType === 'subtract' ? styles.adjustTabActive : ''}`}
+                onClick={() => { setAdjustType('subtract'); setAdjustValue(0) }}
+              >
+                خصم (-)
+              </button>
+            </div>
+
+            <label style={{ fontSize: '0.85rem', fontWeight: 600, display: 'block', marginBottom: '0.4rem' }}>
+              {adjustType === 'set' ? 'الكمية الجديدة' : adjustType === 'add' ? 'الكمية المضافة' : 'الكمية المخصومة'}
+            </label>
             <NumericInput
-              className="input input-lg" 
-              step={editModal.unit_type === 'weight' || editModal.unit_type === 'liter' ? '0.001' : '1'} 
-              value={newQty} 
-              onChange={(e) => setNewQty(parseFloat(e.target.value) || 0)} 
+              className="input input-lg"
+              step={editModal.unit_type === 'weight' || editModal.unit_type === 'liter' ? '0.001' : '1'}
+              value={adjustValue}
+              onChange={(e) => setAdjustValue(parseFloat(e.target.value) || 0)}
             />
+
+            <div className={styles.previewResult}>
+              <span>الرصيد بعد التعديل:</span>
+              <strong style={{ color: computedPreviewQty < 0 ? '#ef4444' : 'var(--primary)' }}>
+                {formatQty(computedPreviewQty, editModal.unit_type)}
+              </strong>
+            </div>
+
             <div style={{ display: 'flex', gap: '0.5rem', marginTop: '1rem' }}>
-              <button className="btn btn-primary" style={{ flex: 1, justifyContent: 'center' }} onClick={handleAdjust}>حفظ</button>
-              <button className="btn btn-ghost" style={{ flex: 1, justifyContent: 'center' }} onClick={() => setEditModal(null)}>إلغاء</button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ flex: 1, justifyContent: 'center' }}
+                onClick={() => void handleAdjust()}
+                disabled={savingAdjust || computedPreviewQty < 0}
+              >
+                {savingAdjust ? <span className="spinner" /> : 'حفظ التعديل'}
+              </button>
+              <button type="button" className="btn btn-ghost" style={{ flex: 1, justifyContent: 'center' }} onClick={() => setEditModal(null)}>
+                إلغاء
+              </button>
             </div>
           </div>
         </div>
@@ -186,7 +517,7 @@ export default function Inventory() {
   )
 }
 
-function StatCard({ icon, label, value, color }: { icon: React.ReactNode, label: React.ReactNode, value: React.ReactNode, color?: string }) {
+function StatCard({ icon, label, value, color }: { icon: React.ReactNode; label: React.ReactNode; value: React.ReactNode; color?: string }) {
   return (
     <div className="stat-card">
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>

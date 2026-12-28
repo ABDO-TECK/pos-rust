@@ -93,7 +93,9 @@ jobs:
             librsvg2-dev \
             patchelf \
             libssl-dev \
-            pkg-config
+            pkg-config \
+            xdelta3 \
+            zstd
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -256,6 +258,52 @@ jobs:
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           Copy-Item "target/release/pos-cli.exe" (Join-Path $out "pos-cli.exe") -Force
           ./scripts/build-binary-delta.ps1 -Version "${{ needs.verify.outputs.version }}" -Channel "${{ needs.verify.outputs.channel }}" -StagingDir "installer-staging" -OutputDir $out -Repo "${{ github.repository }}"
+
+      - name: Verify AppPayload & Binary Delta end-to-end with pos-cli.exe
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $out = "release-artifacts"
+          $manifest = Get-Content (Join-Path $out "update-manifest.json") -Raw | ConvertFrom-Json
+          $cli = Join-Path $out "pos-cli.exe"
+
+          Write-Host "1. Verifying deterministic tar parity between pos-cli.exe and pack-app-payload.mjs..."
+          $packJson = & $cli verify-delta --install-dir="installer-staging" | ConvertFrom-Json
+          if (-not $packJson.ok -or $packJson.sha256 -ne $manifest.app_payload.uncompressed_tar_sha256) {
+            throw "CRITICAL: Rust tar parity mismatch! rust=$($packJson.sha256) node=$($manifest.app_payload.uncompressed_tar_sha256)"
+          }
+          Write-Host "Parity VERIFIED: $($packJson.sha256)"
+
+          Write-Host "2. Verifying .tar.zst staging via pure-Rust ruzstd..."
+          $payloadFile = Join-Path $out $manifest.app_payload.filename
+          & $cli verify-delta --install-dir="installer-staging" --payload-zst="$payloadFile" --expected-tar-sha256="$($manifest.app_payload.uncompressed_tar_sha256)"
+          if ($LASTEXITCODE -ne 0) { throw "pos-cli verify-delta failed for .tar.zst payload!" }
+
+          if ($null -ne $manifest.binary_delta) {
+            Write-Host "3. Verifying REAL Binary Delta upgrade from $($manifest.binary_delta.from_tag) -> $($manifest.tag) via pos-cli.exe..."
+            $dlDir = Join-Path $env:TEMP "pos-prev-verify"
+            if (Test-Path $dlDir) { Remove-Item -Path $dlDir -Recurse -Force }
+            New-Item -ItemType Directory -Force -Path $dlDir | Out-Null
+            $prevVer = $manifest.binary_delta.from_version
+            $prevTag = $manifest.binary_delta.from_tag
+            $prevSetup = "POS-Desktop-Setup-$prevVer-x64.exe"
+            gh release download $prevTag --repo "${{ github.repository }}" --pattern $prevSetup --dir $dlDir
+            $prevInstall = Join-Path $dlDir "prev-install"
+            New-Item -ItemType Directory -Force -Path $prevInstall | Out-Null
+            $proc = Start-Process -FilePath (Join-Path $dlDir $prevSetup) -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$prevInstall`"" -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "Silent install of $prevSetup failed" }
+            try {
+              $deltaFile = Join-Path $out $manifest.binary_delta.filename
+              & $cli verify-delta --install-dir="$prevInstall" --delta="$deltaFile" --expected-source-sha256="$($manifest.binary_delta.source_tar_sha256)" --expected-tar-sha256="$($manifest.binary_delta.target_tar_sha256)"
+              if ($LASTEXITCODE -ne 0) { throw "CRITICAL: Real Binary Delta end-to-end verification FAILED!" }
+              Write-Host "REAL Binary Delta E2E VERIFIED ($prevTag -> $($manifest.tag))!"
+            } finally {
+              $uninst = Join-Path $prevInstall "unins000.exe"
+              if (Test-Path $uninst) { Start-Process -FilePath $uninst -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait | Out-Null }
+              Remove-Item -Path $dlDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
 
       - name: Generate SHA256SUMS for all release artifacts
         shell: pwsh

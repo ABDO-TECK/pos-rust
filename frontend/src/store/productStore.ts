@@ -30,6 +30,8 @@ function isRecoverableCheckpointError(error: unknown): boolean {
 
 /** مدة صلاحية الكاش: 30 ثانية */
 const CACHE_TTL_MS = 30 * 1000
+const CHECKPOINT_GEN_KEY = 'pos_catalog_checkpoint_gen'
+const CHECKPOINT_GEN_VALUE = 'persistent-v1'
 
 interface FetchParams {
   search?: string;
@@ -219,6 +221,15 @@ const useProductStore = create<ProductState>((set, get) => ({
           : { checkpoint: null, complete: false }
 
         let checkpoint = cacheState.checkpoint ?? undefined
+        try {
+          if (localStorage.getItem(CHECKPOINT_GEN_KEY) !== CHECKPOINT_GEN_VALUE) {
+            // One-time reset when upgrading from ephemeral-secret builds (avoids a spurious 422).
+            checkpoint = undefined
+            localStorage.setItem(CHECKPOINT_GEN_KEY, CHECKPOINT_GEN_VALUE)
+          }
+        } catch {
+          // Ignore storage access errors.
+        }
         let retriedWithoutCheckpoint = false
         let hasMore = true
         const seenCheckpoints = new Set<string>()

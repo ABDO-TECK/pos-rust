@@ -2,6 +2,15 @@ import axios, { InternalAxiosRequestConfig, AxiosResponse, AxiosError } from 'ax
 import toast from 'react-hot-toast'
 import { shouldSuppressUpdateConnectionError } from '../utils/updateRestart'
 
+function isDesktopEnv(): boolean {
+  if (typeof window === 'undefined') return false
+  return (
+    '__TAURI_INTERNALS__' in window
+    || window.location.protocol === 'app:'
+    || window.location.hostname === 'tauri.localhost'
+  )
+}
+
 const api = axios.create({
   baseURL: '/api/v1',
   headers: { 'Content-Type': 'application/json' },
@@ -40,6 +49,10 @@ export function setDesktopTokens(accessToken: string | null, refreshToken: strin
 
 export function getDesktopAccessToken(): string | null {
   return desktopAccessToken
+}
+
+export function getDesktopRefreshToken(): string | null {
+  return desktopRefreshToken
 }
 
 export function clearDesktopAuthState() {
@@ -158,6 +171,22 @@ api.interceptors.response.use(
         return new Promise((resolve, reject) => {
           failedQueue.push({ resolve, reject })
         }).then(() => api(originalRequest))
+      }
+
+      // On desktop runtime, avoid sending a doomed POST /refresh with no refresh token
+      // (prevents spurious 401 warnings in the error log when logged out or on fresh install).
+      if (isDesktopEnv() && !desktopRefreshToken) {
+        clearDesktopAuthState()
+        try {
+          await window.electronAPI?.auth?.clearSession?.()
+        } catch {
+          // Best-effort clear.
+        }
+        localStorage.removeItem('pos_auth')
+        if (window.location.pathname !== '/login') {
+          window.location.assign('/login')
+        }
+        return Promise.reject(err)
       }
 
       originalRequest._retry = true

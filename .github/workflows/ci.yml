@@ -111,7 +111,9 @@ jobs:
             librsvg2-dev \
             patchelf \
             libssl-dev \
-            pkg-config
+            pkg-config \
+            xdelta3 \
+            zstd
 
       - name: Setup Node.js 22 (for frontendDist check)
         uses: actions/setup-node@v4

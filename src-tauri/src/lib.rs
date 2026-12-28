@@ -11,9 +11,14 @@ use pos_db::{
     reset_password_by_email, run_migrations, seed_defaults, DbConfig, InitialAdminResult, PgPool,
 };
 use pos_runtime::{
-    check_github_release, configure_lan_firewall, create_backup_bytes, list_backups,
-    perform_factory_reset, remove_lan_firewall, restore_backup_file, BackupSnapshotInfo,
-    ManagedPostgres, PostgresMode, QzSigner, RuntimePaths, UpdateCheckSummary,
+    check_github_release, clear_desktop_session as clear_persisted_session, configure_lan_firewall,
+    create_backup_bytes, download_and_stage_github_update, inspect_local_update_file, list_backups,
+    list_printers, load_desktop_session, open_cash_drawer, perform_factory_reset, print_bitmap,
+    print_pdf, print_test_page, remove_lan_firewall, restore_backup_file, save_desktop_session,
+    spawn_windows_update_handoff, stage_update_package, BackupSnapshotInfo, LocalUpdateInspection,
+    LocalUpdateKind, ManagedPostgres, PersistedDesktopSession, PostgresMode, PrintBitmapRequest,
+    PrintJobResult, PrintPdfRequest, QzSigner, RuntimePaths, StagedUpdateInfo, UpdateApplyOutcome,
+    UpdateCheckSummary,
 };
 use pos_server::{
     build_router_with_spa, start_server, AppState, LanAccessStatus, LanHttpsServer, ServerConfig,
@@ -89,6 +94,20 @@ pub struct PickedBackupFile {
     pub size_bytes: u64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct PickedUpdateFileResult {
+    pub cancelled: bool,
+    pub path: Option<String>,
+    pub filename: Option<String>,
+    pub size_bytes: u64,
+    pub kind: Option<LocalUpdateKind>,
+    pub sha256: Option<String>,
+    pub detected_version: Option<String>,
+}
+    pub access_token: String,
+    pub refresh_token: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DesktopSession {
     pub access_token: String,
@@ -117,6 +136,10 @@ pub struct DesktopState {
 impl DesktopState {
     fn new(paths: RuntimePaths) -> Self {
         let mode = PostgresMode::from_env();
+        let persisted = load_desktop_session(&paths.config_dir).map(|s| DesktopSession {
+            access_token: s.access_token,
+            refresh_token: s.refresh_token,
+        });
         Self {
             paths,
             runtime_info: Arc::new(Mutex::new(RuntimeInfo {
@@ -130,7 +153,7 @@ impl DesktopState {
                 message: "جاري التهيئة...".to_string(),
             })),
             recovery_state: Arc::new(std::sync::Mutex::new(None)),
-            desktop_session: Arc::new(Mutex::new(None)),
+            desktop_session: Arc::new(Mutex::new(persisted)),
             postgres: Arc::new(Mutex::new(None)),
             pool: Arc::new(Mutex::new(None)),
             server_state: Arc::new(Mutex::new(None)),
@@ -173,26 +196,26 @@ async fn run_bootstrap(desktop: DesktopState) -> Result<String, (String, String)
 }
 
 async fn bootstrap_runtime(desktop: DesktopState) -> Result<String, (String, String)> {
-    desktop.set_status("directories", "جاري تجهيز مجلدات البيانات...");
+    desktop.set_status("directories", "جاري تجهيز مساحة العمل...");
     desktop
         .paths
         .ensure_dirs()
         .map_err(|err| ("directories".to_string(), err.to_string()))?;
 
-    desktop.set_status("postgres", "جاري تشغيل قاعدة البيانات PostgreSQL...");
+    desktop.set_status("postgres", "جاري تحضير بيانات المتجر...");
     let managed =
         ManagedPostgres::start(&desktop.paths).map_err(|err| ("postgres".to_string(), err))?;
     let db_url = managed.database_url().to_string();
     let mode_str = managed.mode().as_str().to_string();
     *desktop.postgres.lock().await = Some(managed);
 
-    desktop.set_status("connect", "جاري الاتصال بقاعدة البيانات...");
+    desktop.set_status("connect", "جاري الاتصال بالنظام...");
     let cfg = DbConfig::new(db_url.clone());
     let pool = connect_pool(&cfg)
         .await
         .map_err(|err| ("connect".to_string(), err.to_string()))?;
 
-    desktop.set_status("migrate", "جاري تطبيق الترحيلات والتحقق من المخطط...");
+    desktop.set_status("migrate", "جاري التحقق من سلامة البيانات...");
     run_migrations(&pool)
         .await
         .map_err(|err| ("migrate".to_string(), err.to_string()))?;
@@ -207,14 +230,14 @@ async fn bootstrap_runtime(desktop: DesktopState) -> Result<String, (String, Str
     }
     let _ = ensure_maintenance_jobs(&pool).await;
 
-    desktop.set_status("certs", "جاري تهيئة شهادات الطباعة والتشفير...");
+    desktop.set_status("certs", "جاري تفعيل خدمات الطباعة والأمان...");
     let qz_signer = QzSigner::load_or_generate(&desktop.paths.config_dir)
         .ok()
         .map(Arc::new);
     *desktop.qz_signer.lock().await = qz_signer.clone();
 
-    desktop.set_status("server", "جاري تشغيل خادم API المحلي...");
-    let server_cfg = ServerConfig::from_env();
+    desktop.set_status("server", "النظام على وشك الجاهزية...");
+    let server_cfg = ServerConfig::from_runtime(&desktop.paths.config_dir);
     let app_state = AppState::with_runtime(
         pool.clone(),
         server_cfg,
@@ -256,7 +279,7 @@ async fn bootstrap_runtime(desktop: DesktopState) -> Result<String, (String, Str
     if let Ok(mut guard) = desktop.recovery_state.lock() {
         *guard = None;
     }
-    desktop.set_status("ready", "تم التشغيل بنجاح");
+    desktop.set_status("ready", "مرحباً بك");
 
     Ok(api_base_url)
 }
@@ -301,6 +324,7 @@ async fn shutdown_all_services(state: &DesktopState) {
     if let Some(mut pg) = state.postgres.lock().await.take() {
         pg.shutdown();
     }
+    // Keep the encrypted session file on disk so users stay signed in after restart.
     *state.desktop_session.lock().await = None;
 }
 
@@ -362,6 +386,13 @@ async fn set_desktop_session(
     if access_token.trim().is_empty() {
         return Err("Invalid desktop access token".to_string());
     }
+    let persisted = PersistedDesktopSession {
+        access_token: access_token.clone(),
+        refresh_token: refresh_token.clone(),
+    };
+    if let Err(err) = save_desktop_session(&state.paths.config_dir, &persisted) {
+        tracing::warn!("Failed to persist desktop session to disk: {err}");
+    }
     *state.desktop_session.lock().await = Some(DesktopSession {
         access_token,
         refresh_token,
@@ -373,11 +404,23 @@ async fn set_desktop_session(
 async fn get_desktop_session(
     state: State<'_, DesktopState>,
 ) -> Result<Option<DesktopSession>, String> {
-    Ok(state.desktop_session.lock().await.clone())
+    let in_mem = state.desktop_session.lock().await.clone();
+    if in_mem.is_some() {
+        return Ok(in_mem);
+    }
+    let loaded = load_desktop_session(&state.paths.config_dir).map(|s| DesktopSession {
+        access_token: s.access_token,
+        refresh_token: s.refresh_token,
+    });
+    if let Some(ref session) = loaded {
+        *state.desktop_session.lock().await = Some(session.clone());
+    }
+    Ok(loaded)
 }
 
 #[tauri::command]
 async fn clear_desktop_session(state: State<'_, DesktopState>) -> Result<bool, String> {
+    clear_persisted_session(&state.paths.config_dir);
     *state.desktop_session.lock().await = None;
     Ok(true)
 }
@@ -607,6 +650,8 @@ async fn recover_password(
     reset_password_by_email(&pool, &payload.email, &payload.password)
         .await
         .map_err(|err| err.to_string())?;
+    clear_persisted_session(&state.paths.config_dir);
+    *state.desktop_session.lock().await = None;
     Ok(true)
 }
 
@@ -767,6 +812,8 @@ async fn restore_backup_from_path(
 
     match restore_backup_file(pool, db_url, state.paths.backups_dir.clone(), source).await {
         Ok(safety_name) => {
+            clear_persisted_session(&state.paths.config_dir);
+            *state.desktop_session.lock().await = None;
             if let Some(app_state) = server_state {
                 app_state.log_store.push(
                     "server",
@@ -809,8 +856,240 @@ async fn factory_reset(
         .as_ref()
         .and_then(|s| s.database_url.clone());
     let admin = perform_factory_reset(&pool, db_url.as_deref(), &state.paths).await?;
+    clear_persisted_session(&state.paths.config_dir);
+    *state.desktop_session.lock().await = None;
     *state.initial_admin.lock().await = Some(admin);
     Ok(true)
+}
+
+fn resolve_install_dir() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|err| format!("تعذر تحديد مسار البرنامج: {err}"))?;
+    exe.parent()
+        .map(PathBuf::from)
+        .ok_or_else(|| "تعذر تحديد مجلد تثبيت البرنامج".to_string())
+}
+
+async fn schedule_update_restart(app: AppHandle, state: DesktopState) {
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        state.allow_exit.store(true, Ordering::SeqCst);
+        shutdown_all_services(&state).await;
+        app.exit(0);
+    });
+}
+
+async fn finish_staged_update(
+    app: AppHandle,
+    state: DesktopState,
+    staged: StagedUpdateInfo,
+    safety_backup: Option<String>,
+) -> Result<UpdateApplyOutcome, String> {
+    let install_dir = resolve_install_dir()?;
+    let pid = std::process::id();
+    let mode = if staged.kind == LocalUpdateKind::Exe {
+        "installer_launched"
+    } else {
+        "staged_swap"
+    };
+    let version = staged.version.clone();
+    let log_msg = match version.as_deref() {
+        Some(v) => format!("تم تجهيز التحديث بنجاح للإصدار v{v}؛ جاري إعادة التشغيل للتطبيق"),
+        None => "تم تجهيز التحديث بنجاح؛ جاري إعادة التشغيل للتطبيق".to_string(),
+    };
+    if let Some(app_state) = state.server_state.lock().await.clone() {
+        app_state.log_store.push(
+            "server",
+            "info",
+            &log_msg,
+            json!({ "mode": mode, "version": version, "safety_backup": safety_backup }),
+        );
+    }
+
+    spawn_windows_update_handoff(&install_dir, &staged, &state.paths.temp_dir, pid)?;
+    schedule_update_restart(app, state).await;
+
+    Ok(UpdateApplyOutcome {
+        ok: true,
+        mode: mode.to_string(),
+        version,
+        safety_backup,
+        requires_restart: true,
+        message: "تم التحقق من التحديث وحفظ نسخة أمان؛ سيتم إعادة تشغيل البرنامج لإكمال التثبيت."
+            .to_string(),
+    })
+}
+
+#[tauri::command]
+async fn list_system_printers() -> Result<Vec<pos_runtime::SystemPrinterInfo>, String> {
+    tokio::task::spawn_blocking(list_printers)
+        .await
+        .map_err(|err| format!("تعذر فحص الطابعات: {err}"))?
+}
+
+#[tauri::command]
+async fn print_bitmap_job(payload: PrintBitmapRequest) -> Result<PrintJobResult, String> {
+    tokio::task::spawn_blocking(move || print_bitmap(&payload))
+        .await
+        .map_err(|err| format!("تعذر تنفيذ مهمة الطباعة: {err}"))?
+}
+
+#[tauri::command]
+async fn print_pdf_job(
+    state: State<'_, DesktopState>,
+    payload: PrintPdfRequest,
+) -> Result<PrintJobResult, String> {
+    let temp_dir = state.paths.temp_dir.clone();
+    tokio::task::spawn_blocking(move || print_pdf(&payload, &temp_dir))
+        .await
+        .map_err(|err| format!("تعذر طباعة ملف PDF: {err}"))?
+}
+
+#[tauri::command]
+async fn kick_cash_drawer(printer_name: Option<String>) -> Result<PrintJobResult, String> {
+    tokio::task::spawn_blocking(move || open_cash_drawer(printer_name.as_deref()))
+        .await
+        .map_err(|err| format!("تعذر فتح درج النقدية: {err}"))?
+}
+
+#[tauri::command]
+async fn print_test_page_cmd(
+    printer_name: Option<String>,
+    mode: Option<String>,
+) -> Result<PrintJobResult, String> {
+    tokio::task::spawn_blocking(move || {
+        print_test_page(printer_name.as_deref(), mode.as_deref())
+    })
+    .await
+    .map_err(|err| format!("تعذر طباعة صفحة الاختبار: {err}"))?
+}
+
+#[tauri::command]
+async fn pick_update_file(app: AppHandle) -> Result<PickedUpdateFileResult, String> {
+    let dialog_app = app.clone();
+    let chosen = tokio::task::spawn_blocking(move || {
+        dialog_app
+            .dialog()
+            .file()
+            .set_title("اختيار ملف تحديث النظام")
+            .add_filter("ملفات التحديث (*.xdelta, *.tar.zst, *.exe)", &["xdelta", "zst", "exe"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|err| format!("تعذر فتح نافذة اختيار ملف التحديث: {err}"))?;
+
+    let Some(file_path) = chosen else {
+        return Ok(PickedUpdateFileResult {
+            cancelled: true,
+            path: None,
+            filename: None,
+            size_bytes: 0,
+            kind: None,
+            sha256: None,
+            detected_version: None,
+        });
+    };
+
+    let path = file_path
+        .into_path()
+        .map_err(|err| format!("المسار المختار غير صالح: {err}"))?;
+    let info: LocalUpdateInspection =
+        tokio::task::spawn_blocking(move || inspect_local_update_file(&path))
+            .await
+            .map_err(|err| format!("تعذر فحص ملف التحديث: {err}"))??;
+
+    Ok(PickedUpdateFileResult {
+        cancelled: false,
+        path: Some(info.path),
+        filename: Some(info.filename),
+        size_bytes: info.size_bytes,
+        kind: Some(info.kind),
+        sha256: Some(info.sha256),
+        detected_version: info.detected_version,
+    })
+}
+
+#[tauri::command]
+async fn apply_local_update_file(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    path: String,
+) -> Result<UpdateApplyOutcome, String> {
+    let install_dir = resolve_install_dir()?;
+    let staging_root = state.paths.temp_dir.join("updates-stage");
+    let source = PathBuf::from(&path);
+
+    let safety_backup = if let Some(pool) = state.pool.lock().await.clone() {
+        let db_url = state
+            .server_state
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|s| s.database_url.clone());
+        create_backup_bytes(&pool, db_url.as_deref(), &state.paths.backups_dir)
+            .await
+            .ok()
+            .map(|(name, _)| name)
+    } else {
+        None
+    };
+
+    let staged = tokio::task::spawn_blocking(move || {
+        stage_update_package(&source, &install_dir, &staging_root, None, None, None)
+    })
+    .await
+    .map_err(|err| format!("تعذر تجهيز ملف التحديث: {err}"))??;
+
+    finish_staged_update(app, state.inner().clone(), staged, safety_backup).await
+}
+
+#[tauri::command]
+async fn apply_online_update(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    channel: Option<String>,
+) -> Result<UpdateApplyOutcome, String> {
+    let selected_channel = channel
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| matches!(*s, "stable" | "beta"))
+        .unwrap_or_else(|| detect_channel(APP_VERSION).as_str())
+        .to_string();
+    let install_dir = resolve_install_dir()?;
+
+    let safety_backup = if let Some(pool) = state.pool.lock().await.clone() {
+        let db_url = state
+            .server_state
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|s| s.database_url.clone());
+        create_backup_bytes(&pool, db_url.as_deref(), &state.paths.backups_dir)
+            .await
+            .ok()
+            .map(|(name, _)| name)
+    } else {
+        None
+    };
+
+    let Some(staged) = download_and_stage_github_update(
+        &selected_channel,
+        APP_VERSION,
+        &install_dir,
+        &state.paths.temp_dir,
+    )
+    .await?
+    else {
+        return Ok(UpdateApplyOutcome {
+            ok: true,
+            mode: "up_to_date".to_string(),
+            version: Some(APP_VERSION.to_string()),
+            safety_backup,
+            requires_restart: false,
+            message: "النظام محدّث بالفعل إلى أحدث إصدار متاح.".to_string(),
+        });
+    };
+
+    finish_staged_update(app, state.inner().clone(), staged, safety_backup).await
 }
 
 #[tauri::command]
@@ -892,6 +1171,14 @@ pub fn run() {
             restore_backup_from_path,
             factory_reset,
             check_desktop_update,
+            list_system_printers,
+            print_bitmap_job,
+            print_pdf_job,
+            kick_cash_drawer,
+            print_test_page_cmd,
+            pick_update_file,
+            apply_local_update_file,
+            apply_online_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building POS Desktop");

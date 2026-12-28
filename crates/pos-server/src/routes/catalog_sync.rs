@@ -120,17 +120,32 @@ pub async fn sync_catalog(
     .await
     .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
 
-    let is_snapshot = checkpoint_state
+    // After a database restore or factory reset, a valid HMAC-signed checkpoint from before
+    // the restore can point beyond `current_version`. Fall back cleanly to a full snapshot.
+    let stale_after_restore = checkpoint_state
         .as_ref()
-        .map(|s| s.mode == "snapshot")
-        .unwrap_or(true);
+        .is_some_and(|s| s.mode == "delta" && s.position > current_version);
+
+    let is_snapshot = stale_after_restore
+        || checkpoint_state
+            .as_ref()
+            .map(|s| s.mode == "snapshot")
+            .unwrap_or(true);
 
     if is_snapshot {
-        let after_id = checkpoint_state.as_ref().map(|s| s.position).unwrap_or(0);
-        let catalog_version = checkpoint_state
-            .as_ref()
-            .map(|s| s.catalog_version)
-            .unwrap_or(current_version);
+        let after_id = if stale_after_restore {
+            0
+        } else {
+            checkpoint_state.as_ref().map(|s| s.position).unwrap_or(0)
+        };
+        let catalog_version = if stale_after_restore {
+            current_version
+        } else {
+            checkpoint_state
+                .as_ref()
+                .map(|s| s.catalog_version)
+                .unwrap_or(current_version)
+        };
         let fetch_limit = limit + 1;
 
         let mut rows: Vec<ProductRow> = sqlx::query_as(

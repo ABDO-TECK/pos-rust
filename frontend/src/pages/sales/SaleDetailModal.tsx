@@ -1,7 +1,8 @@
 import React from 'react'
 import { X, Trash2, ShoppingCart } from 'lucide-react'
 import { formatCurrency, formatDate, formatNumber } from '../../utils/formatters'
-import { browserPrint, buildReceiptHTML } from '../../utils/receiptBuilder'
+import { browserPrint } from '../../utils/receiptBuilder'
+import { printInvoice } from '../../utils/qzPrint'
 import { QZPrintButton } from '../../components/QZPrinterUI'
 import InfoCard from '../../components/common/InfoCard'
 import TotalRow from '../../components/common/TotalRow'
@@ -57,10 +58,12 @@ export default function SaleDetailModal({
                 printing={qz.printing}
                 onQZPrint={async (paperSize: string) => {
                   const inv = { ...selected, items: (selected.items ?? []).map((i: any) => ({ ...i, product_name: i.product_name ?? i.name })) }
-                  const html = buildReceiptHTML(inv, parseFloat(selected.change_due) || 0, settings, paperSize, { hidePrices, hideQuantities })
-                  const r = await qz.qzPrint(html)
-                  if (r.ok) toast.success(`تمت الطباعة بنجاح (${paperSize})`)
-                  else if (r.error) toast.error('فشل الطباعة: ' + r.error)
+                  try {
+                    await printInvoice(inv, parseFloat(selected.change_due) || 0, settings, qz.selectedPrinter || null, paperSize, { hidePrices, hideQuantities })
+                    toast.success(`تمت الطباعة بنجاح (${paperSize})`)
+                  } catch (err) {
+                    toast.error('فشل الطباعة: ' + (err instanceof Error ? err.message : ''))
+                  }
                 }}
                 onPickPrinter={() => qz.setShowPrinterPicker(true)}
                 onBrowserPrint={(paperSize: string) => browserPrint(
