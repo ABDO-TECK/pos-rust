@@ -394,6 +394,25 @@ async fn security_baseline_enforces_auth_csrf_rbac_tokens_sqli_and_validation() 
         "replayed refresh must 401"
     );
 
+    // Confirm the compromised token family was revoked (rotated cookie is also rejected).
+    let (status, _, _) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/user",
+        Some(&rotated_cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "rotated cookie from compromised family must be revoked"
+    );
+
+    // Re-authenticate with a fresh session for SQLi and business-logic tests.
+    let (fresh_cookie, fresh_xsrf) = login_user(&app, admin_email, admin_pw).await;
+
     // 5. SQL injection resilience across auth, catalog search, barcode, and customers.
     let sqli_payloads = [
         "' OR '1'='1",
@@ -425,7 +444,7 @@ async fn security_baseline_enforces_auth_csrf_rbac_tokens_sqli_and_validation() 
                 &app,
                 Method::GET,
                 &uri,
-                Some(&rotated_cookie),
+                Some(&fresh_cookie),
                 None,
                 &[],
                 None,
@@ -455,8 +474,8 @@ async fn security_baseline_enforces_auth_csrf_rbac_tokens_sqli_and_validation() 
         &app,
         Method::POST,
         "/api/v1/products",
-        Some(&rotated_cookie),
-        Some(&admin_xsrf),
+        Some(&fresh_cookie),
+        Some(&fresh_xsrf),
         Some(json!({
             "name": "منتج اختبار أمني",
             "barcode": "SEC-PROD-001",
@@ -500,8 +519,8 @@ async fn security_baseline_enforces_auth_csrf_rbac_tokens_sqli_and_validation() 
             &app,
             Method::POST,
             "/api/v1/sales",
-            Some(&rotated_cookie),
-            Some(&admin_xsrf),
+            Some(&fresh_cookie),
+            Some(&fresh_xsrf),
             &[],
             Some(invalid_sale),
         )
