@@ -481,9 +481,13 @@ impl ManagedPostgres {
                 let _ = std::fs::remove_file(&pid_file);
             } else {
                 if let Some(existing_port) = parse_postmaster_port(&pid_file) {
-                    if let Ok(true) =
-                        run_psql_null(&binaries.psql, existing_port, &creds, "postgres", "SELECT 1")
-                    {
+                    if let Ok(true) = run_psql_null(
+                        &binaries.psql,
+                        existing_port,
+                        &creds,
+                        "postgres",
+                        "SELECT 1",
+                    ) {
                         ensure_database_exists(&binaries, existing_port, &creds, &log_file)?;
                         return Ok(build_embedded_instance(
                             paths,
