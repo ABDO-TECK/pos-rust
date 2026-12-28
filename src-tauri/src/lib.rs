@@ -954,8 +954,8 @@ async fn print_test_page_cmd(
     mode: Option<String>,
 ) -> Result<PrintJobResult, String> {
     tokio::task::spawn_blocking(move || print_test_page(printer_name.as_deref(), mode.as_deref()))
-    .await
-    .map_err(|err| format!("تعذر طباعة صفحة الاختبار: {err}"))?
+        .await
+        .map_err(|err| format!("تعذر طباعة صفحة الاختبار: {err}"))?
 }
 
 #[tauri::command]
