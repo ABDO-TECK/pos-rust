@@ -62,7 +62,8 @@ export const updateProduct = (id: number | string, data: Partial<Product>) => ap
 export const deleteProduct = (id: number | string) => api.delete<ApiResponse<null>>(`/products/${id}`)
 
 // Sales
-export const createSale = (data: SaleCreatePayload) => api.post<ApiResponse<Sale>>('/sales', data)
+export const createSale = (data: SaleCreatePayload, config?: AxiosRequestConfig) =>
+  api.post<ApiResponse<Sale>>('/sales', data, config)
 export const getSales = (params?: ApiQueryParams) => api.get<ApiResponse<Sale[]>>('/sales', { params })
 export const getSale = (id: number | string) => api.get<ApiResponse<Sale>>(`/sales/${id}`)
 export const updateSaleStatus = (id: number | string, data: { status: string }) => api.put<ApiResponse<null>>(`/sales/${id}/status`, data)
@@ -116,6 +117,32 @@ export const getDailyReport = (params?: ApiQueryParams) => api.get<ApiResponse<D
 export const getMonthlyReport = (params?: ApiQueryParams) => api.get<ApiResponse<MonthlySummary[]>>('/reports/monthly', { params })
 export const getTopProducts = (params?: ApiQueryParams) => api.get<ApiResponse<TopProduct[]>>('/reports/products', { params })
 export const getReportSummary = () => api.get<ApiResponse<ReportSummary>>('/reports/summary')
+
+// Branches
+export interface BranchRecord {
+  id: number
+  name: string
+  address?: string | null
+  phone?: string | null
+  is_active: boolean
+  users_count: number
+  products_count: number
+  created_at: string
+}
+export interface BranchSummary {
+  total: number
+  active: number
+  inactive: number
+}
+export interface BranchesListResponse extends ApiResponse<BranchRecord[]> {
+  summary?: BranchSummary
+}
+export const getBranches = (params?: ApiQueryParams) =>
+  api.get<BranchesListResponse>('/branches', { params })
+export const createBranch = (data: { name: string; address?: string; phone?: string; is_active?: boolean }) =>
+  api.post<ApiResponse<{ id: number }>>('/branches', data)
+export const updateBranch = (id: number | string, data: { name: string; address?: string; phone?: string; is_active?: boolean }) =>
+  api.put<ApiResponse<null>>(`/branches/${id}`, data)
 
 // Users
 export const getUsers = (params?: ApiQueryParams) => api.get<ApiResponse<User[]>>('/users', { params: { page: DEFAULT_PAGE, limit: DEFAULT_PAGE_SIZE, ...params } })

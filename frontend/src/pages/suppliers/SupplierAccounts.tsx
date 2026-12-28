@@ -1,45 +1,65 @@
-
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Plus, Search, Package } from 'lucide-react'
+import { Download, Package, Plus, Printer, Search, Settings } from 'lucide-react'
 import { exportSupplierLedgerPDF } from '../../utils/pdfExport'
+import { printLedgerStatement } from '../../utils/qzPrint'
 import useQZPrinter from '../../hooks/useQZPrinter'
-import { QZPrinterPicker, QZPrintButton } from '../../components/QZPrinterUI'
+import useSettingsStore from '../../store/settingsStore'
+import { QZPrinterPicker } from '../../components/QZPrinterUI'
 import toast from 'react-hot-toast'
-import { getSuppliers, getSupplier, addSupplierPayment, updateSupplierLedgerEntry, deleteSupplierLedgerEntry, getPurchaseInvoice } from '../../api/endpoints'
+import {
+  getSuppliers,
+  getSupplier,
+  addSupplierPayment,
+  updateSupplierLedgerEntry,
+  deleteSupplierLedgerEntry,
+  getPurchaseInvoice,
+} from '../../api/endpoints'
 import { formatCurrency } from '../../utils/formatters'
 import SupplierPaymentModal from './components/SupplierPaymentModal'
 import SupplierEditEntryModal from './components/SupplierEditEntryModal'
-import SupplierLedgerTable from './components/SupplierLedgerTable'
+import SupplierLedgerTable, { type SupplierEntryForm, type SupplierLedgerEntry } from './components/SupplierLedgerTable'
 import PurchaseReceiptModal from './components/PurchaseReceiptModal'
 import { extractApiError } from '../../utils/apiError'
 import Pagination from '../../components/Pagination'
 
+interface SupplierLedgerState {
+  supplier: Supplier
+  entries: SupplierLedgerEntry[]
+  balance: number
+  truncated?: boolean
+  total_entries?: number
+}
+
 export default function SupplierAccounts() {
-  const [suppliers, setSuppliers]       = useState<Supplier[]>([])
-  const [loading, setLoading]           = useState(true)
-  const [search, setSearch]             = useState('')
+  const [suppliers, setSuppliers] = useState<Supplier[]>([])
+  const [loading, setLoading] = useState(true)
+  const [search, setSearch] = useState('')
   const [serverSearch, setServerSearch] = useState('')
-  const [currentPage, setCurrentPage]   = useState(1)
-  const [totalPages, setTotalPages]     = useState(1)
+  const [currentPage, setCurrentPage] = useState(1)
+  const [totalPages, setTotalPages] = useState(1)
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // كشف الحساب
-  const [ledgerData, setLedgerData]     = useState<any>(null)
+  const [ledgerData, setLedgerData] = useState<SupplierLedgerState | null>(null)
   const [ledgerLoading, setLedgerLoading] = useState(false)
+  const [directPrinting, setDirectPrinting] = useState(false)
 
   // modal الدفعة
-  const [payModal, setPayModal]         = useState(false)
-  const [payAmount, setPayAmount]       = useState('')
-  const [payDesc, setPayDesc]           = useState('دفعة نقدية للمورد')
-  const [payType, setPayType]           = useState('credit')
-  const [payLoading, setPayLoading]     = useState(false)
+  const [payModal, setPayModal] = useState(false)
+  const [payAmount, setPayAmount] = useState('')
+  const [payDesc, setPayDesc] = useState('دفعة نقدية للمورد')
+  const [payType, setPayType] = useState('credit')
+  const [payLoading, setPayLoading] = useState(false)
 
   // modal التعديل للقيد
-  const [editEntryModal, setEditEntryModal] = useState<any>(null)
-  const [editEntryForm, setEditEntryForm] = useState({ type: 'debit', amount: '', description: '' })
+  const [editEntryModal, setEditEntryModal] = useState<SupplierLedgerEntry | null>(null)
+  const [editEntryForm, setEditEntryForm] = useState<SupplierEntryForm>({ type: 'debit', amount: '', description: '' })
   const [editEntryLoading, setEditEntryLoading] = useState(false)
 
   const [selectedInvoice, setSelectedInvoice] = useState<PurchaseInvoice | null>(null)
+
+  const qz = useQZPrinter()
+  const settings = useSettingsStore()
 
   const handleViewInvoice = async (invoiceId: number) => {
     try {
@@ -50,29 +70,18 @@ export default function SupplierAccounts() {
     }
   }
 
-  const handleDeleteEntry = async (entryId: number) => {
-    if (!window.confirm('هل أنت متأكد من حذف هذا القيد؟')) return
-    try {
-      const res = await deleteSupplierLedgerEntry(entryId)
-      setLedgerData(res.data.data)
-      toast.success('تم حذف القيد بنجاح')
-      void load(currentPage, serverSearch) // تحديث رصيد المورد في القائمة
-    } catch (err) {
-      toast.error(extractApiError(err, 'فشل حذف القيد'))
-    }
-  }
-
-  const qz = useQZPrinter()
   const load = useCallback(async (page: number, query: string) => {
     setLoading(true)
     try {
       const response = await getSuppliers({ page, limit: 20, search: query || undefined })
       setSuppliers(Array.isArray(response.data.data) ? response.data.data : [])
       setCurrentPage(response.data.pagination?.page ?? page)
-      setTotalPages(response.data.pagination?.pages ?? 1)
+      setTotalPages(Math.max(1, response.data.pagination?.pages ?? response.data.pagination?.last_page ?? 1))
+    } catch (err) {
+      toast.error(extractApiError(err, 'فشل تحميل الموردين'))
+    } finally {
+      setLoading(false)
     }
-    catch (err) { toast.error(extractApiError(err, 'فشل تحميل الموردين')) }
-    finally { setLoading(false) }
   }, [])
 
   useEffect(() => {
@@ -92,36 +101,107 @@ export default function SupplierAccounts() {
     }, 300)
   }
 
+  const handleDeleteEntry = async (entryId: number) => {
+    if (!window.confirm('هل أنت متأكد من حذف هذا القيد؟')) return
+    try {
+      const res = await deleteSupplierLedgerEntry(entryId)
+      setLedgerData(res.data.data as unknown as SupplierLedgerState)
+      toast.success('تم حذف القيد بنجاح')
+      void load(currentPage, serverSearch)
+    } catch (err) {
+      toast.error(extractApiError(err, 'فشل حذف القيد'))
+    }
+  }
+
   // ── ledger ──
   const openLedger = async (s: Supplier) => {
     setLedgerLoading(true)
     setLedgerData({ supplier: s, entries: [], balance: 0 })
     try {
       const res = await getSupplier(s.id)
-      setLedgerData(res.data.data)
-    } catch (err) { toast.error(extractApiError(err, 'فشل تحميل كشف الحساب')) }
-    finally { setLedgerLoading(false) }
+      setLedgerData(res.data.data as unknown as SupplierLedgerState)
+    } catch (err) {
+      toast.error(extractApiError(err, 'فشل تحميل كشف الحساب'))
+    } finally {
+      setLedgerLoading(false)
+    }
+  }
+
+  const handleDirectPrint = async () => {
+    if (!ledgerData) return
+    if (!qz.selectedPrinter) {
+      qz.setShowPrinterPicker(true)
+      return
+    }
+    setDirectPrinting(true)
+    try {
+      const entries = ledgerData.entries ?? []
+      const totalDebit = entries.filter((e) => e.id !== null).reduce((s, e) => s + Number(e.debit || 0), 0)
+      const totalCredit = entries.filter((e) => e.id !== null).reduce((s, e) => s + Number(e.credit || 0), 0)
+      await printLedgerStatement(
+        {
+          title: 'كشف حساب مورد',
+          partyLabel: 'المورد',
+          partyName: ledgerData.supplier.name,
+          partyPhone: ledgerData.supplier.phone,
+          partyAddress: ledgerData.supplier.address,
+          totalDebit,
+          totalCredit,
+          finalBalance: Number(ledgerData.balance || 0),
+          balanceLabel: 'الرصيد المستحق',
+          entries: entries.map((e) => ({
+            date: e.date ?? e.created_at ?? null,
+            description: e.description ?? '—',
+            debit: e.debit,
+            credit: e.credit,
+            balance: e.balance,
+          })),
+        },
+        {
+          storeName: settings.storeName,
+          storeLogo: settings.storeLogo,
+          taxEnabled: settings.taxEnabled,
+          taxRate: settings.taxRate,
+        },
+        qz.selectedPrinter,
+        'A4',
+      )
+      toast.success('تمت الطباعة بنجاح')
+    } catch (err) {
+      const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : 'فشلت عملية الطباعة'
+      toast.error(`فشل الطباعة: ${msg}`)
+    } finally {
+      setDirectPrinting(false)
+    }
   }
 
   // ── payment ──
   const handlePayment = async () => {
+    if (!ledgerData) return
     const amount = parseFloat(payAmount)
-    if (!amount || amount <= 0) { toast.error('أدخل مبلغاً صحيحاً'); return }
+    if (!amount || amount <= 0) {
+      toast.error('أدخل مبلغاً صحيحاً')
+      return
+    }
     setPayLoading(true)
     try {
       const res = await addSupplierPayment(ledgerData.supplier.id, { amount, description: payDesc, type: payType })
-      setLedgerData(res.data.data)
+      setLedgerData(res.data.data as unknown as SupplierLedgerState)
       setPayModal(false)
       setPayAmount('')
       setPayDesc('دفعة نقدية للمورد')
       setPayType('credit')
       toast.success(`تم تسجيل دفعة ${formatCurrency(amount)}`)
       void load(currentPage, serverSearch)
-    } catch (err) { toast.error(extractApiError(err, 'فشل التسجيل')) }
-    finally { setPayLoading(false) }
+    } catch (err) {
+      toast.error(extractApiError(err, 'فشل التسجيل'))
+    } finally {
+      setPayLoading(false)
+    }
   }
 
   const handleEditEntry = async () => {
+    if (!editEntryModal?.id) return
     if (!editEntryForm.amount || Number.isNaN(Number(editEntryForm.amount))) {
       toast.error('الرجاء إدخال مبلغ صحيح')
       return
@@ -134,10 +214,12 @@ export default function SupplierAccounts() {
         description: editEntryForm.description,
       })
       toast.success('تم تعديل القيد')
-      setLedgerData(res.data.data) // Update UI
+      setLedgerData(res.data.data as unknown as SupplierLedgerState)
       setEditEntryModal(null)
-      void load(currentPage, serverSearch) // Refresh list balances
-    } catch (err) { toast.error(extractApiError(err, 'فشل تعديل القيد')) } finally {
+      void load(currentPage, serverSearch)
+    } catch (err) {
+      toast.error(extractApiError(err, 'فشل تعديل القيد'))
+    } finally {
       setEditEntryLoading(false)
     }
   }
@@ -169,18 +251,27 @@ export default function SupplierAccounts() {
                   key={s.id}
                   onClick={() => openLedger(s)}
                   style={{
-                    padding: '0.7rem 0.85rem', background: 'var(--surface)',
+                    padding: '0.7rem 0.85rem',
+                    background: 'var(--surface)',
                     borderRadius: 'var(--radius)',
                     border: `1px solid ${ledgerData?.supplier?.id === s.id ? 'var(--primary)' : 'var(--border)'}`,
-                    cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.6rem',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.6rem',
                     transition: 'border-color .15s',
                   }}
                 >
                   <div style={{
-                    width: '36px', height: '36px', borderRadius: '50%',
+                    width: '36px',
+                    height: '36px',
+                    borderRadius: '50%',
                     background: bal > 0 ? 'rgba(239,68,68,.12)' : 'var(--sup-primary-soft)',
-                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    fontSize: '1rem', flexShrink: 0,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: '1rem',
+                    flexShrink: 0,
                   }}>🏭</div>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontWeight: 600, fontSize: '0.9rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.name}</div>
@@ -226,7 +317,9 @@ export default function SupplierAccounts() {
               <div className="ledger-balance" style={{
                 background: ledgerData.balance > 0 ? 'rgba(239,68,68,.08)' : 'var(--sup-primary-soft)',
                 border: `1px solid ${ledgerData.balance > 0 ? '#fca5a5' : 'var(--sup-settled-border)'}`,
-                borderRadius: 'var(--radius)', padding: '0.4rem 0.9rem', textAlign: 'center',
+                borderRadius: 'var(--radius)',
+                padding: '0.4rem 0.9rem',
+                textAlign: 'center',
               }}>
                 <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '0.1rem' }}>الرصيد المستحق</div>
                 <div style={{ fontSize: '1.1rem', fontWeight: 800, color: ledgerData.balance > 0 ? 'var(--danger)' : 'var(--primary)' }}>
@@ -234,24 +327,38 @@ export default function SupplierAccounts() {
                 </div>
               </div>
 
-              <div style={{ display: 'flex', gap: '0.4rem' }}>
+              <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
                 <button className="btn btn-primary btn-sm" style={{ padding: '0.4rem 0.8rem', justifyContent: 'center' }} onClick={() => setPayModal(true)}>
                   <Plus size={15} /> تسجيل دفعة
                 </button>
-                <QZPrintButton
-                  qzReady={qz.qzReady}
-                  printing={qz.printing}
-                  onQZPrint={async () => {
-                    const b64 = await exportSupplierLedgerPDF(ledgerData.supplier.id, true)
-                    if (!b64) return
-                    const r = await qz.qzPrintPDF(b64)
-                    if (r.ok) toast.success('تمت الطباعة بنجاح')
-                    else if (r.error) toast.error('فشل الطباعة: ' + r.error)
-                  }}
-                  onPickPrinter={() => qz.setShowPrinterPicker(true)}
-                  onBrowserPrint={() => exportSupplierLedgerPDF(ledgerData.supplier.id)}
-                  label="طباعة وتصدير"
-                />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  style={{ padding: '0.4rem 0.8rem', justifyContent: 'center' }}
+                  disabled={directPrinting || ledgerLoading}
+                  onClick={() => void handleDirectPrint()}
+                  title="طباعة مباشرة عبر محرك النظام"
+                >
+                  {directPrinting ? <span className="spinner" style={{ width: 14, height: 14 }} /> : <Printer size={15} />}
+                  {directPrinting ? 'جاري…' : 'طباعة الكشف'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ padding: '0.4rem 0.7rem' }}
+                  onClick={() => void exportSupplierLedgerPDF(ledgerData.supplier.id)}
+                  title="تصدير كشف الحساب بصيغة PDF"
+                >
+                  <Download size={15} /> PDF
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-icon"
+                  onClick={() => qz.setShowPrinterPicker(true)}
+                  title="اختيار الطابعة"
+                >
+                  <Settings size={15} />
+                </button>
               </div>
             </div>
           </div>
@@ -291,7 +398,6 @@ export default function SupplierAccounts() {
         handleEditEntry={handleEditEntry}
         editEntryLoading={editEntryLoading}
       />
-
 
       {qz.showPrinterPicker && (
         <QZPrinterPicker

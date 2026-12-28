@@ -1,11 +1,10 @@
-import { useState, useEffect, type ChangeEvent } from 'react'
-
+import { useState, useEffect, useCallback, type ChangeEvent } from 'react'
 import { Plus, Pencil, Trash2, X } from 'lucide-react'
 import { getUsers, createUser, updateUser, deleteUser } from '../api/endpoints'
 import useAuthStore from '../store/authStore'
 import { formatDate } from '../utils/formatters'
 import toast from 'react-hot-toast'
-
+import Pagination from '../components/Pagination'
 import { useConfirmStore } from '../store/confirmStore'
 import { extractApiError } from '../utils/apiError'
 
@@ -26,8 +25,13 @@ const emptyForm: UserForm = {
   is_active: 1,
 }
 
+const PAGE_SIZE = 15
+
 export default function Users() {
   const [users, setUsers] = useState<User[]>([])
+  const [loading, setLoading] = useState(true)
+  const [page, setPage] = useState(1)
+  const [totalPages, setTotalPages] = useState(1)
   const [modal, setModal] = useState<'form' | null>(null)
   const [form, setForm] = useState(emptyForm)
   const [editId, setEditId] = useState<number | null>(null)
@@ -35,12 +39,24 @@ export default function Users() {
   const { user: me, setUser, requireReauthentication } = useAuthStore()
   const { confirm } = useConfirmStore()
 
-  const load = async () => {
-    const res = await getUsers()
-    setUsers(res.data.data)
-  }
+  const load = useCallback(async (targetPage: number) => {
+    setLoading(true)
+    try {
+      const res = await getUsers({ page: targetPage, limit: PAGE_SIZE })
+      setUsers(Array.isArray(res.data.data) ? res.data.data : [])
+      const pag = res.data.pagination
+      setPage(pag?.page ?? targetPage)
+      setTotalPages(Math.max(1, pag?.pages ?? pag?.last_page ?? 1))
+    } catch (err) {
+      toast.error(extractApiError(err, 'فشل تحميل المستخدمين'))
+    } finally {
+      setLoading(false)
+    }
+  }, [])
 
-  useEffect(() => { load() }, [])
+  useEffect(() => {
+    void load(page)
+  }, [load, page])
 
   const openCreate = () => { setForm(emptyForm); setEditId(null); setModal('form') }
   const openEdit = (user: User) => {
@@ -77,8 +93,7 @@ export default function Users() {
           return
         }
         if (editId === me?.id) setUser({ ...me, ...response.data.data })
-      }
-      else {
+      } else {
         await createUser({
           name: form.name,
           email: form.email,
@@ -89,9 +104,12 @@ export default function Users() {
         toast.success('تم إنشاء الحساب')
       }
       setModal(null)
-      load()
-    } catch (err) { toast.error(extractApiError(err, 'خطأ')) }
-    finally { setSaving(false) }
+      void load(page)
+    } catch (err) {
+      toast.error(extractApiError(err, 'خطأ'))
+    } finally {
+      setSaving(false)
+    }
   }
 
   const handleDelete = async (id: number, name: string) => {
@@ -99,7 +117,7 @@ export default function Users() {
     if (!(await confirm(`حذف "${name}"؟`))) return
     await deleteUser(id)
     toast.success('تم الحذف')
-    load()
+    void load(page)
   }
 
   const fieldProps = (key: UserTextField) => ({
@@ -120,7 +138,9 @@ export default function Users() {
           <table>
             <thead><tr><th>الاسم</th><th>البريد</th><th>الدور</th><th>الحالة</th><th>تاريخ الإنشاء</th><th>الإجراءات</th></tr></thead>
             <tbody>
-              {users.length === 0 ? (
+              {loading ? (
+                <tr><td colSpan={6} style={{ textAlign: 'center', padding: '2rem' }}><span className="spinner" /></td></tr>
+              ) : users.length === 0 ? (
                 <tr><td colSpan={6} style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-muted)' }}>لا يوجد مستخدمون</td></tr>
               ) : users.map((u) => (
                 <tr key={u.id} style={{ opacity: !u.is_active ? 0.55 : 1 }}>
@@ -143,6 +163,8 @@ export default function Users() {
           </table>
         </div>
       </div>
+
+      <Pagination current={page} total={totalPages} onPage={setPage} />
 
       {modal === 'form' && (
         <div className="modal-overlay" onClick={(e) => e.target === e.currentTarget && setModal(null)}>

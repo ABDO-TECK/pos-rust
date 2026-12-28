@@ -85,7 +85,9 @@ const useCartStore = create<CartState>((set, get) => ({
     const unitsPerBox = Math.max(1, parseInt(String(newProduct.units_per_box)) || 1)
     const unitType = newProduct.unit_type ?? (parseInt(String(newProduct.sell_by_weight)) === 1 ? 'weight' : 'piece')
 
-    const existingIndex = items.findIndex((i) => i.id === newProduct.id && i.id !== oldId)
+    const nextId = Number(newProduct.id)
+    if (!Number.isInteger(nextId) || nextId <= 0) return
+    const existingIndex = items.findIndex((i) => i.id === nextId && i.id !== oldId)
     const oldItem = items.find((i) => i.id === oldId)
     if (!oldItem) return
 
@@ -105,7 +107,7 @@ const useCartStore = create<CartState>((set, get) => ({
           i.id === oldId
             ? {
                 ...i,
-                id: newProduct.id,
+                id: nextId,
                 name: newProduct.name,
                 barcode: newProduct.barcode,
                 price: price,
@@ -121,6 +123,8 @@ const useCartStore = create<CartState>((set, get) => ({
   },
 
   addItem: (product: AddItemProduct) => {
+    const id = Number(product.id)
+    if (!Number.isInteger(id) || id <= 0) return
     const items = get().items
     const price = parseFloat(String(product.price)) || 0
     const unitsPerBox = Math.max(1, parseInt(String(product.units_per_box)) || 1)
@@ -129,18 +133,18 @@ const useCartStore = create<CartState>((set, get) => ({
     
     const qtyToAdd = product.scanned_as_box ? unitsPerBox : 1
 
-    const existing = items.find((i) => i.id === product.id)
+    const existing = items.find((i) => i.id === id)
     if (existing) {
       set({
         items: items.map((i) =>
-          i.id === product.id
+          i.id === id
             ? { ...i, quantity: i.quantity + qtyToAdd, subtotal: (i.quantity + qtyToAdd) * i.price }
             : i
         ),
       })
     } else {
       set({
-        items: [...items, { ...product, price, quantity: qtyToAdd, subtotal: price * qtyToAdd, units_per_box: unitsPerBox, sell_by_weight: isByWeight ? 1 : 0, unit_type: unitType }],
+        items: [...items, { ...product, id, price, quantity: qtyToAdd, subtotal: price * qtyToAdd, units_per_box: unitsPerBox, sell_by_weight: isByWeight ? 1 : 0, unit_type: unitType }],
       })
     }
   },

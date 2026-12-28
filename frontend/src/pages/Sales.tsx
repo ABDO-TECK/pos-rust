@@ -66,7 +66,7 @@ export default function Sales() {
       
       const pg = res.data.pagination
       if (pg) {
-        setTotalPages(pg.pages || 1)
+        setTotalPages(Math.max(1, pg.pages ?? pg.last_page ?? 1))
         setCurrentPage(pg.page || 1)
       } else {
         setTotalPages(1)

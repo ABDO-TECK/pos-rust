@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { useEffect, useRef } from 'react'
 import { getDesktopAccessToken } from '../api/axios'
+import { isDesktopRuntime } from '../runtime/bridge'
 import useProductStore from '../store/productStore'
 
 /** بيانات حدث تحديث المخزون القادمة من SSE */
@@ -124,6 +125,10 @@ export function useInventorySSE(enabled: boolean = true) {
         if (retryTimer) clearTimeout(retryTimer)
         controller?.abort()
       }
+    }
+
+    if (isDesktopRuntime() && !bearerToken) {
+      return
     }
 
     if (typeof EventSource === 'undefined') {

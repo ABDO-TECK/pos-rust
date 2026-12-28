@@ -496,8 +496,10 @@ pub async fn list_expenses(
         "data": data,
         "pagination": {
             "page": page,
+            "per_page": limit,
             "limit": limit,
             "total": total,
+            "last_page": pages,
             "pages": pages,
         }
     })))

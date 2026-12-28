@@ -265,6 +265,16 @@ pub async fn restore_legacy_mysql_backup(pool: &PgPool, sql: &str) -> Result<(),
         }
     }
 
+    let catalog_epoch = crate::generate_random_hex(16);
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES ('catalog_epoch', $1)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()",
+    )
+    .bind(&catalog_epoch)
+    .execute(&mut *tx)
+    .await
+    .map_err(|err| AppError::Database(err.to_string()))?;
+
     tx.commit()
         .await
         .map_err(|err| AppError::Database(format!("فشل اعتماد معاملة الاستعادة: {err}")))?;
@@ -310,11 +320,13 @@ fn nullify_if_missing(row: &mut HashMap<String, Option<String>>, col: &str, vali
 }
 
 fn ensure_valid_branch(row: &mut HashMap<String, Option<String>>, branches: &HashSet<i64>) {
-    if let Some(existing) = row.get("branch_id").and_then(|v| v.as_deref()) {
-        let valid = parse_i64_opt(Some(existing)).is_some_and(|id| branches.contains(&id));
-        if !valid {
-            row.insert("branch_id".to_string(), Some("1".to_string()));
-        }
+    let fallback = branches.iter().copied().min().unwrap_or(1);
+    let valid = row
+        .get("branch_id")
+        .and_then(|v| parse_i64_opt(v.as_deref()))
+        .is_some_and(|id| branches.contains(&id));
+    if !valid {
+        row.insert("branch_id".to_string(), Some(fallback.to_string()));
     }
 }
 

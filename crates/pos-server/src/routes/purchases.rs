@@ -624,8 +624,10 @@ pub async fn list_purchases(
         "data": data,
         "pagination": {
             "page": page,
+            "per_page": limit,
             "limit": limit,
             "total": total,
+            "last_page": pages,
             "pages": pages,
         }
     })))
@@ -1175,8 +1177,10 @@ pub async fn list_invoices(
         "data": data,
         "pagination": {
             "page": page,
+            "per_page": limit,
             "limit": limit,
             "total": total,
+            "last_page": pages,
             "pages": pages,
         }
     })))

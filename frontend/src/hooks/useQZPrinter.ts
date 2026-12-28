@@ -13,8 +13,12 @@ import {
 } from '../utils/qzPrint'
 import type { QZPrintResult, QZRemoteErrorDetails, QZStatus } from '../utils/qzPrint'
 
+import { extractApiError } from '../utils/apiError'
+
 function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'فشلت عملية الطباعة'
+  if (typeof error === 'string' && error.trim()) return error.trim()
+  if (error instanceof Error && error.message.trim()) return error.message.trim()
+  return extractApiError(error, 'فشلت عملية الطباعة')
 }
 
 export default function useQZPrinter() {

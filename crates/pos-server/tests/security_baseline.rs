@@ -1044,3 +1044,81 @@ async fn security_printers_auth_and_payload_validation() {
 
     cleanup_tables(&pool).await;
 }
+
+#[tokio::test]
+async fn security_branches_rbac_and_forged_catalog_epoch_checkpoint() {
+    let Some(cfg) = DbConfig::from_env() else {
+        return;
+    };
+    let pool = connect_pool(&cfg).await.expect("connect db");
+    let mut lock_conn = pool.acquire().await.expect("acquire lock conn");
+    sqlx::query("SELECT pg_advisory_lock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await
+        .expect("advisory lock");
+
+    run_migrations(&pool).await.expect("migrate");
+    seed_defaults(&pool).await.expect("seed");
+    cleanup_tables(&pool).await;
+
+    let cashier_email = "sec_b6_cashier@test.local";
+    let cashier_pw = "SecCashierB6!2026";
+    sqlx::query(
+        "INSERT INTO users (name, email, password, role, branch_id, force_password_change)
+         VALUES ('كاشير فروع', $1, $2, 'cashier', 1, FALSE)",
+    )
+    .bind(cashier_email)
+    .bind(hash_password(cashier_pw).expect("hash cashier"))
+    .execute(&pool)
+    .await
+    .expect("insert cashier");
+
+    let server_cfg = ServerConfig {
+        csrf_secret: "security-b6-csrf-secret-0123456789abcdef".to_string(),
+        token_lifetime_secs: 3600,
+        refresh_token_lifetime_secs: 86_400,
+        secure_cookies: false,
+        rate_limit_enabled: false,
+    };
+    let app = build_router(AppState::with_db(pool.clone(), server_cfg));
+    let (cookie, xsrf) = login_user(&app, cashier_email, cashier_pw).await;
+
+    // Non-admin cashier MUST be denied creating or updating branches.
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/branches",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({ "name": "فرع غير مصرح" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/v1/branches/1",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({ "name": "تعديل غير مصرح", "is_active": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Forged catalog_epoch checkpoint with invalid HMAC signature MUST be rejected with 422.
+    let forged_payload = "eyJ2ZXJzaW9uIjoxLCJicmFuY2hfaWQiOjEsIm1vZGUiOiJkZWx0YSIsInBvc2l0aW9uIjowLCJjYXRhbG9nX3ZlcnNpb24iOjAsImNhdGFsb2dfZXBvY2giOiJmYWtlLWVwb2NoIn0";
+    let forged_cp = format!("{forged_payload}.{}", "a".repeat(64));
+    let (st, _, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/products/sync?checkpoint={forged_cp}"),
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    cleanup_tables(&pool).await;
+}

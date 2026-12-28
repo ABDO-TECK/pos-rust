@@ -3,9 +3,10 @@ import { Menu, Store, Moon, Sun } from 'lucide-react'
 import Sidebar from './Sidebar'
 import useSettingsStore from '../../store/settingsStore'
 import useThemeStore from '../../store/themeStore'
+import { useAppZoom } from '../../hooks/useAppZoom'
 
 interface LayoutProps {
-  children: ReactNode;
+  children: ReactNode
 }
 
 export default function Layout({ children }: LayoutProps) {
@@ -13,6 +14,8 @@ export default function Layout({ children }: LayoutProps) {
   const { storeName } = useSettingsStore()
   const themeMode = useThemeStore((s) => s.mode)
   const toggleTheme = useThemeStore((s) => s.toggle)
+
+  useAppZoom()
 
   useEffect(() => {
     document.title = storeName || 'نظام الكاشير'

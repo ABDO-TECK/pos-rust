@@ -1352,3 +1352,278 @@ async fn beta5_inventory_pagination_sync_persistence_and_printers_e2e() {
     drop(lock_conn);
     pool.close().await;
 }
+
+#[tokio::test]
+async fn legacy_mysql_restore_resets_catalog_epoch_and_allows_desktop_and_lan_sales() {
+    let Some(cfg) = DbConfig::from_env() else {
+        return;
+    };
+    let pool = connect_pool(&cfg).await.expect("connect db");
+    let mut lock_conn = pool.acquire().await.expect("acquire lock conn");
+    sqlx::query("SELECT pg_advisory_lock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await
+        .expect("advisory lock");
+
+    run_migrations(&pool).await.expect("migrate");
+    seed_defaults(&pool).await.expect("seed");
+    cleanup_beta_tables(&pool).await;
+
+    let temp_root = std::env::temp_dir().join(format!("pos_beta6_e2e_{}", generate_random_hex(6)));
+    let runtime_paths = RuntimePaths::from_roots(temp_root.join("cfg"), temp_root.join("data"));
+    runtime_paths.ensure_dirs().expect("ensure dirs");
+
+    let admin_pw = "Beta6Admin!2026";
+    let admin_hash = bcrypt::hash(admin_pw, 4).expect("bcrypt hash");
+    let php_hash = if let Some(rest) = admin_hash.strip_prefix("$2b$") {
+        format!("$2y${rest}")
+    } else {
+        admin_hash
+    };
+
+    let server_cfg = ServerConfig {
+        csrf_secret: "beta6-e2e-csrf-secret-key-0123456789abcdef".to_string(),
+        token_lifetime_secs: 3600,
+        refresh_token_lifetime_secs: 86_400,
+        secure_cookies: false,
+        rate_limit_enabled: false,
+    };
+    let state = AppState::with_runtime(pool.clone(), server_cfg, runtime_paths.clone(), None, None);
+    let app = build_router(state.clone());
+
+    // Seed initial admin + product #1 and capture a delta checkpoint before restore.
+    sqlx::query(
+        "INSERT INTO users (id, name, email, password, role, branch_id, is_active, force_password_change)
+         VALUES (1, 'مدير', 'admin_b6@pos.com', $1, 'admin', 1, TRUE, FALSE)",
+    )
+    .bind(pos_core::hash_password(admin_pw).expect("argon2"))
+    .execute(&pool)
+    .await
+    .expect("seed admin");
+
+    let (status, csrf_headers, csrf_body) =
+        send_json(&app, Method::GET, "/api/v1/csrf-cookie", None, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let xsrf = csrf_body["data"]["csrf_token"]
+        .as_str()
+        .expect("csrf")
+        .to_string();
+    let cookie = merge_cookies("", &csrf_headers);
+
+    let (status, login_headers, login_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/login",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({ "email": "admin_b6@pos.com", "password": admin_pw })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{login_body}");
+    let cookie = merge_cookies(&cookie, &login_headers);
+
+    let (st, _, p1) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/products",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({
+            "name": "منتج قديم قبل الاستعادة",
+            "barcode": "PRE-RESTORE-1",
+            "price": 10.0,
+            "cost": 5.0,
+            "quantity": 10.0,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{p1}");
+
+    let (st, _, pre_sync) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/products/sync?limit=50",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pre_sync}");
+    let old_checkpoint = pre_sync["pagination"]["next_checkpoint"]
+        .as_str()
+        .expect("old checkpoint")
+        .to_string();
+    let old_epoch = pre_sync["catalog_epoch"]
+        .as_str()
+        .expect("old epoch")
+        .to_string();
+
+    // Restore a legacy MySQL backup whose products start at ID 9 (NO product ID 1!).
+    let legacy_sql = format!(
+        r#"-- POS Database Backup
+SET FOREIGN_KEY_CHECKS=0;
+CREATE TABLE `branches` (`id` int(11) NOT NULL) ENGINE=InnoDB;
+INSERT INTO `branches` (`id`, `name`, `address`, `phone`, `is_active`, `created_at`) VALUES
+('1', 'الفرع الرئيسي', NULL, NULL, '1', '2026-05-20 21:58:08');
+INSERT INTO `categories` (`id`, `name`, `created_at`) VALUES
+('9', 'منظفات', '2026-04-09 16:35:00');
+INSERT INTO `products` (`id`, `name`, `barcode`, `box_barcode`, `price`, `cost`, `quantity`, `sell_by_weight`, `low_stock_threshold`, `units_per_box`, `category_id`, `created_at`, `updated_at`, `deleted_at`) VALUES
+('9', 'فوج بخاخ مستورد', '6224009160037', NULL, '110.00', '95.00', '5', '0', '2', '1', '9', '2026-04-09 16:35:36', '2026-06-11 22:45:58', NULL),
+('12', 'فريدا معطر جو مستورد', '6223006131903', NULL, '60.00', '45.00', '4', '0', '2', '1', '9', '2026-04-09 16:58:07', '2026-07-27 22:41:22', NULL);
+INSERT INTO `users` (`id`, `name`, `email`, `password`, `role`, `is_active`, `force_password_change`, `created_at`, `branch_id`) VALUES
+('1', 'الحاج جمال', 'legacy_b6@pos.com', '{php_hash}', 'admin', '1', '0', '2026-04-09 16:32:28', '1');
+"#
+    );
+    let legacy_path = runtime_paths.backups_dir.join("legacy_b6.sql");
+    std::fs::write(&legacy_path, &legacy_sql).expect("write legacy sql");
+    let _safety = restore_backup_file(
+        pool.clone(),
+        None,
+        runtime_paths.backups_dir.clone(),
+        legacy_path,
+    )
+    .await
+    .expect("restore legacy b6");
+
+    // Re-login with restored legacy user (cookie auth as used by Mobile/LAN).
+    let (st, csrf_headers2, csrf_body2) =
+        send_json(&app, Method::GET, "/api/v1/csrf-cookie", None, None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let xsrf2 = csrf_body2["data"]["csrf_token"]
+        .as_str()
+        .expect("csrf2")
+        .to_string();
+    let cookie2 = merge_cookies("", &csrf_headers2);
+    let (st, login_headers2, login_body2) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/login",
+        Some(&cookie2),
+        Some(&xsrf2),
+        Some(json!({ "email": "legacy_b6@pos.com", "password": admin_pw })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{login_body2}");
+    let cookie2 = merge_cookies(&cookie2, &login_headers2);
+
+    // Syncing with the pre-restore checkpoint MUST reset to snapshot with new catalog_epoch.
+    let (st, _, post_sync) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/products/sync?limit=50&checkpoint={old_checkpoint}"),
+        Some(&cookie2),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{post_sync}");
+    assert_eq!(post_sync["pagination"]["mode"], "snapshot");
+    assert_eq!(post_sync["pagination"]["reset"], true);
+    let new_epoch = post_sync["catalog_epoch"]
+        .as_str()
+        .expect("new epoch")
+        .to_string();
+    assert_ne!(new_epoch, old_epoch, "catalog_epoch must rotate on restore");
+
+    let synced_ids: Vec<i64> = post_sync["data"]
+        .as_array()
+        .expect("synced data")
+        .iter()
+        .filter_map(|p| p["id"].as_i64())
+        .collect();
+    assert!(synced_ids.contains(&9), "restored product 9 must appear");
+    assert!(
+        !synced_ids.contains(&1),
+        "deleted/missing product 1 must not appear"
+    );
+
+    // Create a brand new product and sell BOTH imported product #9 and the new product.
+    let (st, _, new_prod) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/products",
+        Some(&cookie2),
+        Some(&xsrf2),
+        Some(json!({
+            "name": "منتج جديد بعد الاستعادة",
+            "barcode": "POST-RESTORE-NEW",
+            "price": 30.0,
+            "cost": 20.0,
+            "quantity": 6.0,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{new_prod}");
+    let new_prod_id = new_prod["data"]["id"].as_i64().expect("new prod id");
+
+    let (st, _, sale_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/sales",
+        Some(&cookie2),
+        Some(&xsrf2),
+        Some(json!({
+            "idempotency_key": Uuid::new_v4().to_string(),
+            "payment_method": "cash",
+            "amount_paid": 140.0,
+            "items": [
+                { "product_id": 9, "quantity": 1, "price": 110.0 },
+                { "product_id": new_prod_id, "quantity": 1, "price": 30.0 },
+            ],
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "sale must succeed: {sale_res}");
+
+    let qty9: Decimal = sqlx::query_scalar("SELECT quantity FROM products WHERE id = 9")
+        .fetch_one(&pool)
+        .await
+        .expect("qty 9");
+    assert_eq!(qty9, Decimal::from(4));
+
+    // Selling nonexistent product ID 1 must return structured diagnostic error & log warning.
+    let (st, _, miss_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/sales",
+        Some(&cookie2),
+        Some(&xsrf2),
+        Some(json!({
+            "idempotency_key": Uuid::new_v4().to_string(),
+            "payment_method": "cash",
+            "amount_paid": 10.0,
+            "items": [{ "product_id": 1, "quantity": 1, "price": 10.0 }],
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{miss_res}");
+    assert_eq!(miss_res["errors"]["missing_product_id"], 1);
+
+    // Branches endpoint returns summary + pagination parity (pages == last_page).
+    let (st, _, branches_res) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/branches?page=1&limit=10&search=%D8%A7%D9%84%D8%B1%D8%A6%D9%8A%D8%B3%D9%8A",
+        Some(&cookie2),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{branches_res}");
+    assert_eq!(branches_res["summary"]["total"], 1);
+    assert_eq!(branches_res["summary"]["active"], 1);
+    assert_eq!(
+        branches_res["pagination"]["pages"],
+        branches_res["pagination"]["last_page"]
+    );
+    assert_eq!(branches_res["data"][0]["users_count"], 1);
+    assert_eq!(branches_res["data"][0]["products_count"], 3);
+
+    cleanup_beta_tables(&pool).await;
+    let _ = std::fs::remove_dir_all(&temp_root);
+    let _ = sqlx::query("SELECT pg_advisory_unlock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await;
+    drop(lock_conn);
+    pool.close().await;
+}

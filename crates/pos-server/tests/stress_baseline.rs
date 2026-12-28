@@ -890,3 +890,136 @@ async fn stress_inventory_pagination_and_printers_burst() {
 
     cleanup_tables(&pool).await;
 }
+
+#[tokio::test]
+async fn stress_concurrent_sales_on_restored_legacy_products() {
+    let Some(cfg) = DbConfig::from_env() else {
+        return;
+    };
+    let pool = connect_pool(&cfg).await.expect("connect db");
+    let mut lock_conn = pool.acquire().await.expect("acquire lock conn");
+    sqlx::query("SELECT pg_advisory_lock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await
+        .expect("advisory lock");
+
+    run_migrations(&pool).await.expect("migrate");
+    seed_defaults(&pool).await.expect("seed");
+    cleanup_tables(&pool).await;
+
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES ('prevent_negative_stock', '1')
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+    )
+    .execute(&pool)
+    .await
+    .expect("prevent negative stock");
+
+    let pw = "StressLegacy!2026";
+    let legacy_sql = format!(
+        r#"-- POS Database Backup
+SET FOREIGN_KEY_CHECKS=0;
+INSERT INTO `branches` (`id`, `name`, `is_active`, `created_at`) VALUES
+('1', 'الفرع الرئيسي', '1', '2026-05-20 21:58:08');
+INSERT INTO `products` (`id`, `name`, `barcode`, `price`, `cost`, `quantity`, `sell_by_weight`, `low_stock_threshold`, `units_per_box`, `created_at`, `updated_at`, `deleted_at`, `branch_id`) VALUES
+('9', 'منتج مستورد للضغط', 'LEGACY-STRESS-9', '20.00', '12.00', '8', '0', '2', '1', '2026-04-09 16:35:36', '2026-06-11 22:45:58', NULL, '1');
+INSERT INTO `users` (`id`, `name`, `email`, `password`, `role`, `is_active`, `force_password_change`, `created_at`, `branch_id`) VALUES
+('1', 'مدير ضغط مستورد', 'stress_legacy@test.local', '{}', 'admin', '1', '0', '2026-04-09 16:32:28', '1');
+"#,
+        hash_password(pw).expect("hash")
+    );
+    pos_db::restore_sql_backup(&pool, &legacy_sql)
+        .await
+        .expect("restore legacy stress backup");
+
+    let server_cfg = ServerConfig {
+        csrf_secret: "stress-legacy-csrf-secret-0123456789abcdef".to_string(),
+        token_lifetime_secs: 3600,
+        refresh_token_lifetime_secs: 86_400,
+        secure_cookies: false,
+        rate_limit_enabled: false,
+    };
+    let app = build_router(AppState::with_db(pool.clone(), server_cfg));
+
+    let (st, csrf_headers, csrf_body) =
+        send_json(&app, Method::GET, "/api/v1/csrf-cookie", None, None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let xsrf = csrf_body["data"]["csrf_token"]
+        .as_str()
+        .expect("csrf")
+        .to_string();
+    let cookie = merge_cookies("", &csrf_headers);
+
+    let (st, login_headers, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/login",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({ "email": "stress_legacy@test.local", "password": pw })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let cookie = merge_cookies(&cookie, &login_headers);
+
+    let workers = 20usize;
+    let barrier = Arc::new(Barrier::new(workers));
+    let mut set = JoinSet::new();
+    let start = Instant::now();
+
+    for _ in 0..workers {
+        let app_c = app.clone();
+        let cookie_c = cookie.clone();
+        let xsrf_c = xsrf.clone();
+        let b = Arc::clone(&barrier);
+        let key = Uuid::new_v4().to_string();
+        set.spawn(async move {
+            b.wait().await;
+            let (status, _, body) = send_json(
+                &app_c,
+                Method::POST,
+                "/api/v1/sales",
+                Some(&cookie_c),
+                Some(&xsrf_c),
+                Some(json!({
+                    "idempotency_key": key,
+                    "payment_method": "cash",
+                    "items": [{ "product_id": 9, "quantity": 1 }],
+                })),
+            )
+            .await;
+            (status, body)
+        });
+    }
+
+    let mut created = 0usize;
+    let mut stock_rejected = 0usize;
+    while let Some(res) = set.join_next().await {
+        let (st, body) = res.expect("join legacy race task");
+        assert!(
+            body["errors"]["missing_product_id"].is_null(),
+            "restored product 9 must never report missing: {body}"
+        );
+        if st == StatusCode::CREATED {
+            created += 1;
+        } else if matches!(
+            st,
+            StatusCode::BAD_REQUEST | StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY
+        ) {
+            stock_rejected += 1;
+        } else {
+            panic!("unexpected status {st}: {body}");
+        }
+    }
+    assert_eq!(created, 8);
+    assert_eq!(stock_rejected, 12);
+    assert!(start.elapsed() < Duration::from_secs(15));
+
+    let qty9: Decimal = sqlx::query_scalar("SELECT quantity FROM products WHERE id = 9")
+        .fetch_one(&pool)
+        .await
+        .expect("qty 9");
+    assert_eq!(qty9, Decimal::ZERO);
+
+    cleanup_tables(&pool).await;
+}

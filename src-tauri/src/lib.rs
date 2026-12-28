@@ -1091,6 +1091,18 @@ async fn apply_online_update(
 }
 
 #[tauri::command]
+fn set_window_zoom(app: AppHandle, factor: f64) -> Result<f64, String> {
+    if !factor.is_finite() {
+        return Err("معامل التكبير غير صالح".to_string());
+    }
+    let clamped = factor.clamp(0.70, 1.75);
+    if let Some(main_win) = app.get_webview_window("main") {
+        main_win.set_zoom(clamped).map_err(|err| err.to_string())?;
+    }
+    Ok(clamped)
+}
+
+#[tauri::command]
 async fn check_desktop_update() -> Result<UpdateCheckSummary, String> {
     let channel = detect_channel(APP_VERSION).as_str();
     Ok(check_github_release(channel, APP_VERSION).await)
@@ -1177,6 +1189,7 @@ pub fn run() {
             pick_update_file,
             apply_local_update_file,
             apply_online_update,
+            set_window_zoom,
         ])
         .build(tauri::generate_context!())
         .expect("error while building POS Desktop");

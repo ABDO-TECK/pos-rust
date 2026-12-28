@@ -1,4 +1,6 @@
+import toast from 'react-hot-toast'
 import api from '../api/axios'
+import { extractApiError } from './apiError'
 
 type LedgerId = number | string | null | undefined
 
@@ -33,14 +35,14 @@ export function exportCustomerLedgerPDF(customerId: LedgerId, asBase64: true): P
 export function exportCustomerLedgerPDF(customerId: LedgerId, asBase64?: false): Promise<void>
 export async function exportCustomerLedgerPDF(customerId: LedgerId, asBase64 = false): Promise<string | undefined | void> {
   if (!customerId) return
-  
+
   try {
     const res = await api.get<Blob>(`/customers/${customerId}/pdf`, { responseType: 'blob' })
     if (asBase64) {
       return pdfBlobToBase64(res.data)
     }
 
-    const url = window.URL.createObjectURL(new Blob([res.data]))
+    const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }))
     const link = document.createElement('a')
     link.href = url
     link.setAttribute('download', `customer_ledger_${customerId}.pdf`)
@@ -50,7 +52,7 @@ export async function exportCustomerLedgerPDF(customerId: LedgerId, asBase64 = f
     window.URL.revokeObjectURL(url)
   } catch (error) {
     console.error('Failed to download PDF:', error)
-    alert('فشل تحميل كشف الحساب')
+    toast.error(extractApiError(error, 'فشل تحميل كشف الحساب'))
   }
 }
 
@@ -63,14 +65,14 @@ export function exportSupplierLedgerPDF(supplierId: LedgerId, asBase64: true): P
 export function exportSupplierLedgerPDF(supplierId: LedgerId, asBase64?: false): Promise<void>
 export async function exportSupplierLedgerPDF(supplierId: LedgerId, asBase64 = false): Promise<string | undefined | void> {
   if (!supplierId) return
-  
+
   try {
     const res = await api.get<Blob>(`/suppliers/${supplierId}/pdf`, { responseType: 'blob' })
     if (asBase64) {
       return pdfBlobToBase64(res.data)
     }
 
-    const url = window.URL.createObjectURL(new Blob([res.data]))
+    const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }))
     const link = document.createElement('a')
     link.href = url
     link.setAttribute('download', `supplier_ledger_${supplierId}.pdf`)
@@ -80,6 +82,6 @@ export async function exportSupplierLedgerPDF(supplierId: LedgerId, asBase64 = f
     window.URL.revokeObjectURL(url)
   } catch (error) {
     console.error('Failed to download PDF:', error)
-    alert('فشل تحميل كشف الحساب')
+    toast.error(extractApiError(error, 'فشل تحميل كشف الحساب'))
   }
 }

@@ -3,6 +3,9 @@ import { Plus, Edit2, Trash2 } from 'lucide-react'
 import api from '../../api/axios'
 import useAuthStore from '../../store/authStore'
 import { useConfirmStore } from '../../store/confirmStore'
+import Pagination from '../../components/Pagination'
+
+const PAGE_SIZE = 15
 
 export default function ExpenseCategoriesTab() {
   const [categories, setCategories] = useState<any[]>([])
@@ -10,7 +13,8 @@ export default function ExpenseCategoriesTab() {
   const [showModal, setShowModal] = useState(false)
   const [editingCat, setEditingCat] = useState<any>(null)
   const [name, setName] = useState('')
-  const user = useAuthStore(s => s.user)
+  const [page, setPage] = useState(1)
+  const user = useAuthStore((s) => s.user)
   const { confirm } = useConfirmStore()
   const isAdmin = user?.role === 'admin'
 
@@ -25,8 +29,12 @@ export default function ExpenseCategoriesTab() {
   }
 
   useEffect(() => {
-    loadCategories()
+    void loadCategories()
   }, [])
+
+  const totalPages = Math.max(1, Math.ceil(categories.length / PAGE_SIZE))
+  const safePage = Math.min(page, totalPages)
+  const paginatedCategories = categories.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE)
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -38,8 +46,9 @@ export default function ExpenseCategoriesTab() {
         await api.post('/expense-categories', { name })
       }
       setShowModal(false)
-      loadCategories()
-    } catch (err) { // error handled globally
+      void loadCategories()
+    } catch {
+      // error handled globally
     }
   }
 
@@ -47,19 +56,20 @@ export default function ExpenseCategoriesTab() {
     if (!(await confirm('هل أنت متأكد من حذف هذا التصنيف؟'))) return
     try {
       await api.delete(`/expense-categories/${id}`)
-      loadCategories()
-    } catch (err) { // error handled globally
+      void loadCategories()
+    } catch {
+      // error handled globally
     }
   }
 
   return (
     <div className="card" style={{ padding: '1rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-      
+
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <h2 style={{ fontSize: '1rem', fontWeight: 600 }}>إدارة تصنيفات المصروفات</h2>
         {isAdmin && (
-          <button className="btn btn-primary btn-sm" onClick={() => { setEditingCat(null); setName(''); setShowModal(true); }}>
-            <Plus size={14}/> تصنيف جديد
+          <button className="btn btn-primary btn-sm" onClick={() => { setEditingCat(null); setName(''); setShowModal(true) }}>
+            <Plus size={14} /> تصنيف جديد
           </button>
         )}
       </div>
@@ -78,15 +88,15 @@ export default function ExpenseCategoriesTab() {
               <tr><td colSpan={3} style={{ textAlign: 'center', padding: '2rem' }}><span className="spinner" /></td></tr>
             ) : categories.length === 0 ? (
               <tr><td colSpan={3} style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-muted)' }}>لا توجد تصنيفات</td></tr>
-            ) : categories.map((c, i) => (
+            ) : paginatedCategories.map((c, i) => (
               <tr key={c.id}>
-                <td style={{ color: 'var(--text-muted)', width: '50px' }}>{i + 1}</td>
+                <td style={{ color: 'var(--text-muted)', width: '50px' }}>{((safePage - 1) * PAGE_SIZE) + i + 1}</td>
                 <td style={{ fontWeight: 600 }}>{c.name}</td>
                 {isAdmin && (
                   <td style={{ width: '100px' }}>
                     <div style={{ display: 'flex', gap: '0.3rem' }}>
-                      <button className="btn btn-ghost btn-icon" onClick={() => { setEditingCat(c); setName(c.name); setShowModal(true); }}><Edit2 size={14}/></button>
-                      <button className="btn btn-ghost btn-icon" style={{ color: 'var(--danger)' }} onClick={() => handleDelete(c.id)}><Trash2 size={14}/></button>
+                      <button className="btn btn-ghost btn-icon" onClick={() => { setEditingCat(c); setName(c.name); setShowModal(true) }}><Edit2 size={14} /></button>
+                      <button className="btn btn-ghost btn-icon" style={{ color: 'var(--danger)' }} onClick={() => handleDelete(c.id)}><Trash2 size={14} /></button>
                     </div>
                   </td>
                 )}
@@ -96,8 +106,10 @@ export default function ExpenseCategoriesTab() {
         </table>
       </div>
 
+      <Pagination current={safePage} total={totalPages} onPage={setPage} />
+
       {showModal && (
-        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setShowModal(false)}>
+        <div className="modal-overlay" onClick={(e) => e.target === e.currentTarget && setShowModal(false)}>
           <div className="modal" style={{ maxWidth: '400px' }}>
             <h2 style={{ fontSize: '1.1rem', fontWeight: 700, marginBottom: '1rem' }}>
               {editingCat ? 'تعديل التصنيف' : 'تصنيف جديد'}
@@ -105,7 +117,7 @@ export default function ExpenseCategoriesTab() {
             <form onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
               <div className="form-group">
                 <label>اسم التصنيف *</label>
-                <input type="text" className="input" value={name} onChange={e => setName(e.target.value)} required autoFocus />
+                <input type="text" className="input" value={name} onChange={(e) => setName(e.target.value)} required autoFocus />
               </div>
               <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'center' }}>
                 <button type="button" className="btn btn-ghost" onClick={() => setShowModal(false)}>إلغاء</button>

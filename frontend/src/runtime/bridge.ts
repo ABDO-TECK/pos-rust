@@ -67,7 +67,7 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
   }
   return {
     api_base_url: '',
-    version: '0.1.0-beta.5',
+    version: '0.1.0-beta.6',
     channel: 'beta',
     runtime_mode: 'web',
   };
@@ -171,6 +171,7 @@ export async function initRuntimeBridge(): Promise<RuntimeInfo> {
             return { ok: false, error: String(err) };
           }
         },
+        setZoom: async (factor: number) => invoke<number>('set_window_zoom', { factor }),
         printer: {
           listPrinters: async () => invoke<SystemPrinterInfo[]>('list_system_printers'),
           printBitmap: async (payload: PrintBitmapPayload) =>

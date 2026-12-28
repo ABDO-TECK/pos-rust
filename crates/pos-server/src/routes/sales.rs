@@ -1172,8 +1172,10 @@ pub async fn index(
             "pagination": {
                 "type": "page",
                 "page": page,
+                "per_page": limit,
                 "limit": limit,
                 "total": total,
+                "last_page": pages,
                 "pages": pages,
                 "has_more": page < pages,
                 "truncated": truncated,
@@ -1391,10 +1393,43 @@ async fn execute_sale(
     let mut enriched_items = Vec::with_capacity(input.items.len());
     for item in &input.items {
         let Some(product) = product_map.get(&item.product_id) else {
+            let diag: Option<(i64, Option<DateTime<Utc>>)> =
+                sqlx::query_as("SELECT branch_id, deleted_at FROM products WHERE id = $1 LIMIT 1")
+                    .bind(item.product_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .ok()
+                    .flatten();
+            let (reason, found_branch_id, soft_deleted) = match diag {
+                None => ("missing", None, false),
+                Some((found_bid, deleted_at)) if deleted_at.is_some() => {
+                    ("soft_deleted", Some(found_bid), true)
+                }
+                Some((found_bid, _)) if found_bid != branch_id => {
+                    ("wrong_branch", Some(found_bid), false)
+                }
+                Some((found_bid, _)) => ("unavailable", Some(found_bid), false),
+            };
+            state.log_store.push(
+                "server",
+                "warning",
+                &format!(
+                    "تعذر العثور على المنتج #{} أثناء البيع ({reason})",
+                    item.product_id
+                ),
+                json!({
+                    "product_id": item.product_id,
+                    "user_branch_id": branch_id,
+                    "found_branch_id": found_branch_id,
+                    "soft_deleted": soft_deleted,
+                    "reason": reason,
+                }),
+            );
             return Err(ApiError::bad_request(format!(
-                "Product ID {} not found",
+                "المنتج رقم {} غير موجود في الفرع الحالي أو تم حذفه — يرجى تحديث قائمة المنتجات",
                 item.product_id
-            )));
+            ))
+            .with_errors(json!({ "missing_product_id": item.product_id })));
         };
         if settings.prevent_negative_stock && item.quantity > product.quantity {
             return Err(ApiError::insufficient_stock(format!(

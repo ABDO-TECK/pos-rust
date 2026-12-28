@@ -309,8 +309,10 @@ pub async fn daily(
             "pagination": {
                 "type": "page",
                 "page": page,
+                "per_page": limit,
                 "limit": limit,
                 "total": agg.total_invoices,
+                "last_page": pages,
                 "pages": pages,
                 "has_more": page < pages,
             }

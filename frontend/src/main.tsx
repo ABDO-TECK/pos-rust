@@ -12,12 +12,14 @@ import { initRuntimeBridge, isDesktopRuntime } from './runtime/bridge';
 export function OfflineSyncManager() {
   const hasHydrated = useAuthStore((state) => state._hasHydrated);
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
+  const sessionRefreshRequired = useAuthStore((state) => state.sessionRefreshRequired);
   const user = useAuthStore((state) => state.user);
 
   useEffect(() => {
     if (
       !hasHydrated
       || !isAuthenticated
+      || sessionRefreshRequired
       || !user
       || user.force_password_change === 1
       || user.id <= 0

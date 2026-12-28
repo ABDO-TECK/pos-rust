@@ -216,8 +216,10 @@ pub async fn index(
         "pagination": {
             "page": page,
             "per_page": per_page,
+            "limit": per_page,
             "total": total,
             "last_page": last_page,
+            "pages": last_page,
         }
     })))
 }
@@ -281,8 +283,10 @@ pub async fn low_stock(
         "pagination": {
             "page": page,
             "per_page": per_page,
+            "limit": per_page,
             "total": total,
             "last_page": last_page,
+            "pages": last_page,
         }
     })))
 }

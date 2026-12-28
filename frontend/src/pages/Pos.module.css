@@ -16,7 +16,7 @@
   min-width: 0;
 }
 .cartPanel {
-  width: 340px;
+  width: clamp(290px, 30vw, 360px);
   flex-shrink: 0;
   padding: 0.75rem;
   display: flex;
@@ -42,8 +42,8 @@
     min-height: 0;
   }
   :global(.product-grid) {
-    grid-template-columns: repeat(auto-fill, minmax(90px, 1fr));
-    gap: 0.35rem;
+    grid-template-columns: repeat(auto-fill, minmax(min(136px, 100%), 1fr));
+    gap: 0.45rem;
     overflow-y: auto;
     flex: 1;
     align-content: start;

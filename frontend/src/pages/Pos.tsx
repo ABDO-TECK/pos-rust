@@ -6,6 +6,7 @@ import Cart from '../components/pos/Cart'
 import PaymentModal from '../components/pos/PaymentModal'
 import Receipt from '../components/pos/Receipt'
 import ReservedInvoicesModal from '../components/pos/ReservedInvoicesModal'
+import Pagination from '../components/Pagination'
 import { CartHeader, CartTotals, ProductCard } from '../components/pos/PosHelpers'
 import useCartStore from '../store/cartStore'
 import useProductStore from '../store/productStore'
@@ -14,17 +15,20 @@ import { formatCurrency, formatNumber, roundCurrency } from '../utils/formatters
 import toast from 'react-hot-toast'
 import styles from './Pos.module.css'
 
+const GRID_PAGE_SIZE = 48
+
 export default function POS() {
   const [showPayment, setShowPayment] = useState(false)
   const [showReserved, setShowReserved] = useState(false)
-  const [invoice, setInvoice]         = useState<any>(null)
-  const [change, setChange]           = useState(0)
-  const [mobileTab, setMobileTab]     = useState('products') // 'products' | 'cart'
+  const [invoice, setInvoice] = useState<any>(null)
+  const [change, setChange] = useState(0)
+  const [mobileTab, setMobileTab] = useState('products') // 'products' | 'cart'
   const [productSearch, setProductSearch] = useState('')
   const [barcodeInputKey, setBarcodeInputKey] = useState(0)
+  const [gridPage, setGridPage] = useState(1)
 
   const { items, clearCart, itemCount } = useCartStore()
-  const { fetchProducts, products }     = useProductStore()
+  const { fetchProducts, products } = useProductStore()
   const { taxEnabled, taxRate, preventNegativeStock } = useSettingsStore()
 
   const filteredProducts = useMemo(() => {
@@ -38,21 +42,24 @@ export default function POS() {
     })
   }, [products, productSearch])
 
-  /** بدون بحث: حد معقول للأداء؛ مع بحث: كل النتائج المطابقة */
-  const gridProducts = useMemo(() => {
-    const list = filteredProducts || []
-    if (productSearch.trim()) return list
-    return list.slice(0, 100)
-  }, [filteredProducts, productSearch])
+  useEffect(() => {
+    setGridPage(1)
+  }, [productSearch])
+
+  const totalGridPages = Math.max(1, Math.ceil(filteredProducts.length / GRID_PAGE_SIZE))
+  const safeGridPage = Math.min(gridPage, totalGridPages)
+  const gridProducts = useMemo(
+    () => filteredProducts.slice((safeGridPage - 1) * GRID_PAGE_SIZE, safeGridPage * GRID_PAGE_SIZE),
+    [filteredProducts, safeGridPage],
+  )
 
   const subtotal = items.reduce((s, i) => s + (parseFloat(String(i.subtotal)) || 0), 0)
-  const rate     = taxEnabled ? taxRate / 100 : 0
-  const tax      = roundCurrency(subtotal * rate)
-  const total    = roundCurrency(subtotal + tax)
+  const rate = taxEnabled ? taxRate / 100 : 0
+  const tax = roundCurrency(subtotal * rate)
+  const total = roundCurrency(subtotal + tax)
 
   useEffect(() => {
     fetchProducts()
-    // تحديث تلقائي كل دقيقتين (بدلاً من 10 ثوانٍ) لتقليل الحمل على الخادم
     const intervalId = setInterval(() => {
       fetchProducts({}, true)
     }, 120_000)
@@ -79,10 +86,9 @@ export default function POS() {
     setMobileTab('products')
     setProductSearch('')
     setBarcodeInputKey((k) => k + 1)
-    fetchProducts({}, true) // Refresh quantities instantly
+    fetchProducts({}, true)
   }
 
-  // Switch to cart tab automatically when an item is added on mobile
   const handleAddItem = (product: any): boolean => {
     const sellableProduct = product.sizes?.length > 0 ? product.sizes[0] : product
     if (preventNegativeStock && Number(sellableProduct.quantity) <= 0) {
@@ -94,7 +100,7 @@ export default function POS() {
       useCartStore.getState().addItem({
         ...sizeProduct,
         unit_type: product.unit_type,
-        sell_by_weight: product.sell_by_weight
+        sell_by_weight: product.sell_by_weight,
       })
       toast.success(sizeProduct.name, { duration: 800 })
     } else {
@@ -114,15 +120,15 @@ export default function POS() {
             <BarcodeInput key={barcodeInputKey} onFilterChange={setProductSearch} onAddProduct={handleAddItem} allowOutOfStock={!preventNegativeStock} />
           </div>
           <button className="btn btn-ghost" onClick={() => setShowReserved(true)} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-             <IconBadge icon={Clock} color="warning" shape="rounded" size={14} badgeSize={24} />
-             الفواتير المحجوزة
+            <IconBadge icon={Clock} color="warning" shape="rounded" size={14} badgeSize={24} />
+            الفواتير المحجوزة
           </button>
         </div>
 
         <div style={{ display: 'flex', flex: 1, gap: '0.75rem', overflow: 'hidden', minHeight: 0 }}>
           {/* Products grid */}
           <div className={`card ${styles.productsPanel}`}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', flexShrink: 0 }}>
               <h3 style={{ fontSize: '0.95rem', fontWeight: 700 }}>المنتجات</h3>
               <span className="badge badge-gray">
                 {productSearch.trim()
@@ -131,10 +137,15 @@ export default function POS() {
               </span>
             </div>
             <div className="product-grid">
-              {gridProducts.map(p => (
+              {gridProducts.map((p) => (
                 <ProductCard key={p.id} product={p} onAdd={() => handleAddItem(p)} />
               ))}
             </div>
+            {totalGridPages > 1 && (
+              <div style={{ flexShrink: 0, paddingTop: '0.4rem' }}>
+                <Pagination current={safeGridPage} total={totalGridPages} onPage={setGridPage} />
+              </div>
+            )}
           </div>
 
           {/* Cart panel */}
@@ -164,7 +175,7 @@ export default function POS() {
             <BarcodeInput key={barcodeInputKey} onFilterChange={setProductSearch} onAddProduct={handleAddItem} allowOutOfStock={!preventNegativeStock} />
           </div>
           <button className="btn btn-ghost btn-icon" onClick={() => setShowReserved(true)} title="المحجوزات" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
-             <IconBadge icon={Clock} color="warning" shape="rounded" size={16} badgeSize={28} />
+            <IconBadge icon={Clock} color="warning" shape="rounded" size={16} badgeSize={28} />
           </button>
         </div>
 
@@ -172,7 +183,7 @@ export default function POS() {
         <div className={`card ${styles.mobileContent}`}>
           {mobileTab === 'products' ? (
             <>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', flexShrink: 0 }}>
                 <h3 style={{ fontSize: '0.9rem', fontWeight: 700 }}>المنتجات</h3>
                 <span className="badge badge-gray">
                   {productSearch.trim()
@@ -181,12 +192,21 @@ export default function POS() {
                 </span>
               </div>
               <div className="product-grid">
-                {gridProducts.map(p => (
-                  <ProductCard key={p.id} product={p} onAdd={() => {
-                    if (handleAddItem(p)) setMobileTab('cart')
-                  }} />
+                {gridProducts.map((p) => (
+                  <ProductCard
+                    key={p.id}
+                    product={p}
+                    onAdd={() => {
+                      if (handleAddItem(p)) setMobileTab('cart')
+                    }}
+                  />
                 ))}
               </div>
+              {totalGridPages > 1 && (
+                <div style={{ flexShrink: 0, paddingTop: '0.35rem' }}>
+                  <Pagination current={safeGridPage} total={totalGridPages} onPage={setGridPage} />
+                </div>
+              )}
             </>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: '0.5rem' }}>
@@ -235,8 +255,8 @@ export default function POS() {
         <Receipt invoice={invoice} change={change} onClose={() => setInvoice(null)} />
       )}
       {showReserved && (
-        <ReservedInvoicesModal 
-          onClose={() => setShowReserved(false)} 
+        <ReservedInvoicesModal
+          onClose={() => setShowReserved(false)}
           onResumeSale={(inv: any) => {
             useCartStore.getState().mergeInvoiceLines(
               inv.items,
@@ -247,11 +267,9 @@ export default function POS() {
               parseFloat(inv.shipping_cost) || 0,
             )
             setShowReserved(false)
-          }} 
+          }}
         />
       )}
-
-
     </>
   )
 }

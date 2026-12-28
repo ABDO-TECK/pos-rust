@@ -617,6 +617,231 @@ export function renderBarcodeLabelsToMono1(
   }
 }
 
+/** Renders a customer or supplier ledger statement directly to a crisp mono1 bitmap. */
+export interface LedgerStatementPrintData {
+  title: string
+  partyLabel: string
+  partyName: string
+  partyPhone?: string | null
+  partyAddress?: string | null
+  totalDebit: number
+  totalCredit: number
+  finalBalance: number
+  balanceLabel: string
+  entries: Array<{
+    date?: string | null
+    description?: string | null
+    debit?: number | string | null
+    credit?: number | string | null
+    balance?: number | string | null
+  }>
+}
+
+function drawLedgerStatementInternal(
+  ctx: CanvasRenderingContext2D,
+  measureOnly: boolean,
+  width: number,
+  scale: number,
+  logo: HTMLImageElement | null,
+  data: LedgerStatementPrintData,
+  storeName: string,
+): number {
+  const pad = Math.round(22 * scale)
+  const innerW = width - pad * 2
+  const fontFamily = "'Tajawal', 'Segoe UI', Tahoma, Arial, sans-serif"
+  const fTitle = Math.round(26 * scale)
+  const fSub = Math.round(18 * scale)
+  const fBase = Math.round(15 * scale)
+  const fSmall = Math.round(13 * scale)
+  const fSummaryVal = Math.round(17 * scale)
+  const lineGap = Math.round(6 * scale)
+
+  const drawHLine = (yy: number, h = Math.max(1, Math.round(1.5 * scale))) => {
+    if (!measureOnly) ctx.fillRect(pad, yy, innerW, h)
+  }
+
+  let y = pad
+
+  // Logo
+  if (logo && logo.width > 0 && logo.height > 0) {
+    const maxH = Math.round(64 * scale)
+    const maxW = Math.round(140 * scale)
+    const ratio = Math.min(maxW / logo.width, maxH / logo.height, 1)
+    const dw = Math.round(logo.width * ratio)
+    const dh = Math.round(logo.height * ratio)
+    if (!measureOnly) ctx.drawImage(logo, (width - dw) / 2, y, dw, dh)
+    y += dh + Math.round(8 * scale)
+  }
+
+  // Store name & title
+  ctx.font = `800 ${fTitle}px ${fontFamily}`
+  ctx.textAlign = 'center'
+  for (const line of wrapText(ctx, storeName, innerW)) {
+    if (!measureOnly) ctx.fillText(line, width / 2, y)
+    y += fTitle + lineGap
+  }
+  ctx.font = `700 ${fSub}px ${fontFamily}`
+  if (!measureOnly) ctx.fillText(data.title, width / 2, y)
+  y += fSub + Math.round(10 * scale)
+
+  drawHLine(y, Math.max(2, Math.round(2 * scale)))
+  y += Math.round(10 * scale)
+
+  // Party metadata
+  ctx.font = `700 ${fBase}px ${fontFamily}`
+  const metaRows: Array<[string, string]> = [
+    [`${data.partyLabel}: ${data.partyName}`, `التاريخ: ${fmtDate(new Date())}`],
+  ]
+  if (data.partyPhone?.trim()) {
+    metaRows.push([`الهاتف: ${data.partyPhone.trim()}`, `الوقت: ${fmtTime(new Date())}`])
+  }
+  if (data.partyAddress?.trim()) {
+    metaRows.push([`العنوان: ${data.partyAddress.trim()}`, ''])
+  }
+  for (const [rightText, leftText] of metaRows) {
+    if (!measureOnly) {
+      ctx.textAlign = 'right'
+      ctx.fillText(rightText, width - pad, y)
+      if (leftText) {
+        ctx.textAlign = 'left'
+        ctx.fillText(leftText, pad, y)
+      }
+    }
+    y += fBase + lineGap
+  }
+  y += Math.round(8 * scale)
+
+  // 3 Summary boxes
+  const boxGap = Math.round(10 * scale)
+  const boxW = Math.floor((innerW - boxGap * 2) / 3)
+  const boxH = fSmall + fSummaryVal + Math.round(22 * scale)
+  const summaryBoxes = [
+    { label: 'إجمالي المدين', value: fmtMoney(data.totalDebit) },
+    { label: 'إجمالي الدائن', value: fmtMoney(data.totalCredit) },
+    { label: data.balanceLabel, value: fmtMoney(Math.abs(data.finalBalance)) },
+  ]
+  if (!measureOnly) {
+    ctx.lineWidth = Math.max(1.5, 1.5 * scale)
+    ctx.strokeStyle = '#000000'
+    summaryBoxes.forEach((box, i) => {
+      const bx = width - pad - (i + 1) * boxW - i * boxGap
+      ctx.strokeRect(bx, y, boxW, boxH)
+      ctx.textAlign = 'center'
+      ctx.font = `600 ${fSmall}px ${fontFamily}`
+      ctx.fillText(box.label, bx + boxW / 2, y + Math.round(7 * scale))
+      ctx.font = `800 ${fSummaryVal}px ${fontFamily}`
+      ctx.fillText(box.value, bx + boxW / 2, y + fSmall + Math.round(12 * scale))
+    })
+  }
+  y += boxH + Math.round(14 * scale)
+
+  // Entries table (RTL: التاريخ | البيان | مدين | دائن | الرصيد)
+  const colDateW = Math.round(innerW * 0.17)
+  const colDescW = Math.round(innerW * 0.37)
+  const colDebitW = Math.round(innerW * 0.15)
+  const colCreditW = Math.round(innerW * 0.15)
+  const colBalW = innerW - colDateW - colDescW - colDebitW - colCreditW
+
+  let curRight = width - pad
+  const xDateR = curRight
+  curRight -= colDateW
+  const xDescR = curRight
+  curRight -= colDescW
+  const xDebitR = curRight
+  curRight -= colDebitW
+  const xCreditR = curRight
+  curRight -= colCreditW
+  const xBalR = curRight
+
+  const headerH = fSmall + Math.round(14 * scale)
+  drawHLine(y, Math.max(2, Math.round(2 * scale)))
+  ctx.font = `800 ${fSmall}px ${fontFamily}`
+  if (!measureOnly) {
+    const ty = y + Math.round(7 * scale)
+    ctx.textAlign = 'center'
+    ctx.fillText('التاريخ', xDateR - colDateW / 2, ty)
+    ctx.textAlign = 'right'
+    ctx.fillText('البيان', xDescR - Math.round(6 * scale), ty)
+    ctx.textAlign = 'center'
+    ctx.fillText('مدين', xDebitR - colDebitW / 2, ty)
+    ctx.fillText('دائن', xCreditR - colCreditW / 2, ty)
+    ctx.fillText('الرصيد', xBalR - colBalW / 2, ty)
+  }
+  y += headerH
+  drawHLine(y, Math.max(2, Math.round(2 * scale)))
+
+  ctx.font = `600 ${fSmall}px ${fontFamily}`
+  if (data.entries.length === 0) {
+    const emptyH = fBase + Math.round(20 * scale)
+    if (!measureOnly) {
+      ctx.textAlign = 'center'
+      ctx.fillText('لا توجد حركات مسجّلة في هذا الحساب', width / 2, y + Math.round(10 * scale))
+    }
+    y += emptyH
+  } else {
+    for (const entry of data.entries) {
+      const descText = (entry.description ?? '—').trim() || '—'
+      const descLines = wrapText(ctx, descText, colDescW - Math.round(10 * scale))
+      const dateStr = fmtDate(entry.date) || '—'
+      const debitVal = num(entry.debit)
+      const creditVal = num(entry.credit)
+      const balVal = num(entry.balance)
+      const rowH = Math.max(1, descLines.length) * (fSmall + Math.round(4 * scale)) + Math.round(10 * scale)
+      const textTop = y + Math.round(5 * scale)
+      const midY = y + Math.round((rowH - fSmall) / 2)
+
+      if (!measureOnly) {
+        ctx.textAlign = 'center'
+        ctx.fillText(dateStr, xDateR - colDateW / 2, midY)
+        ctx.textAlign = 'right'
+        descLines.forEach((line, idx) => {
+          ctx.fillText(line, xDescR - Math.round(6 * scale), textTop + idx * (fSmall + Math.round(4 * scale)))
+        })
+        ctx.textAlign = 'center'
+        ctx.fillText(debitVal > 0 ? fmtNum(debitVal) : '-', xDebitR - colDebitW / 2, midY)
+        ctx.fillText(creditVal > 0 ? fmtNum(creditVal) : '-', xCreditR - colCreditW / 2, midY)
+        ctx.fillText(fmtNum(Math.abs(balVal)), xBalR - colBalW / 2, midY)
+        drawHLine(y + rowH, 1)
+      }
+      y += rowH
+    }
+  }
+
+  y += Math.round(12 * scale)
+  drawHLine(y, Math.max(1, Math.round(1.5 * scale)))
+  y += Math.round(10 * scale)
+  ctx.font = `600 ${fSmall}px ${fontFamily}`
+  ctx.textAlign = 'center'
+  const generated = `تم إصدار كشف الحساب بتاريخ ${fmtDate(new Date())} — ${fmtTime(new Date())}`
+  if (!measureOnly) ctx.fillText(generated, width / 2, y)
+  y += fSmall + pad
+  return y
+}
+
+/** Renders a customer/supplier account ledger statement to a crisp monochrome raster bitmap. */
+export async function renderLedgerStatementToMono1(
+  data: LedgerStatementPrintData,
+  settings: PrintReceiptSettings = {},
+  paperSize = 'A4',
+): Promise<RasterBitmap> {
+  const { width, mm, scale } = paperSpec(paperSize)
+  const logo = await loadSafeImage(settings.storeLogo)
+  const storeName = settings.storeName ?? 'نظام نقاط البيع'
+
+  const { ctx: measureCtx } = makeCanvas(width, 64)
+  const height = drawLedgerStatementInternal(measureCtx, true, width, scale, logo, data, storeName)
+  const { ctx } = makeCanvas(width, height)
+  drawLedgerStatementInternal(ctx, false, width, scale, logo, data, storeName)
+
+  return {
+    width,
+    height: Math.ceil(height),
+    format: 'mono1',
+    pixels_base64: imageDataToMono1Base64(ctx.getImageData(0, 0, width, Math.ceil(height))),
+    paper_width_mm: mm,
+  }
+}
+
 /** Fallback renderer for arbitrary HTML strings via SVG foreignObject -> Canvas. */
 export async function renderHtmlToMono1Fallback(html: string, paperSize = '80mm'): Promise<RasterBitmap> {
   const { width, mm } = paperSpec(paperSize)

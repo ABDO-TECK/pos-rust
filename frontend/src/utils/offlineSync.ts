@@ -7,6 +7,7 @@ import {
 } from './idb'
 import type { OfflineSaleOwner, PendingSaleRecord } from './idb'
 import { createSale } from '../api/endpoints'
+import type { AxiosRequestConfig } from 'axios'
 import toast from 'react-hot-toast'
 
 let syncing = false
@@ -81,7 +82,7 @@ const processPendingSale = async (
       throw new Error('Pending sale payload is incomplete')
     }
     if (!isOwnerActive()) return 'stopped'
-    await createSale(saleData)
+    await createSale(saleData, { hideGlobalError: true } as AxiosRequestConfig & { hideGlobalError?: boolean })
     if (!isOwnerActive()) return 'stopped'
     const deleted = await deletePendingSale(localId, owner, isOwnerActive)
     if (!deleted) return isOwnerActive() ? 'skipped' : 'stopped'

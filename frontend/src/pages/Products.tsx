@@ -1,11 +1,14 @@
-
 import { useState, useEffect } from 'react'
-
-import { Plus, X, Tag } from 'lucide-react'
+import { Plus, X, Tag, Warehouse } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import {
-  createProduct, updateProduct, deleteProduct,
-  getCategories, createCategory, updateCategory, deleteCategory,
-  getLowStock,
+  createProduct,
+  updateProduct,
+  deleteProduct,
+  getCategories,
+  createCategory,
+  updateCategory,
+  deleteCategory,
 } from '../api/endpoints'
 import { formatNumber } from '../utils/formatters'
 import { formatProductApiError } from './products/ProductForm'
@@ -19,64 +22,75 @@ import ProductForm from './products/ProductForm'
 import { extractApiError } from '../utils/apiError'
 import { emptyProduct, normalizeProductPayload } from './products/productNormalization'
 
-function TabBtn({ active, onClick, children }: any) {
+function TabBtn({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
-    <button onClick={onClick} style={{
-      display: 'inline-flex', alignItems: 'center',
-      padding: '0.5rem 1.25rem', background: 'none', border: 'none', cursor: 'pointer',
-      fontWeight: active ? 700 : 400,
-      color: active ? 'var(--primary)' : 'var(--text-muted)',
-      borderBottom: `2px solid ${active ? 'var(--primary)' : 'transparent'}`,
-      marginBottom: '-2px', fontSize: '0.9rem', fontFamily: 'inherit', whiteSpace: 'nowrap',
-    }}>
+    <button
+      onClick={onClick}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        padding: '0.5rem 1.25rem',
+        background: 'none',
+        border: 'none',
+        cursor: 'pointer',
+        fontWeight: active ? 700 : 400,
+        color: active ? 'var(--primary)' : 'var(--text-muted)',
+        borderBottom: `2px solid ${active ? 'var(--primary)' : 'transparent'}`,
+        marginBottom: '-2px',
+        fontSize: '0.9rem',
+        fontFamily: 'inherit',
+        whiteSpace: 'nowrap',
+      }}
+    >
       {children}
     </button>
   )
 }
 
 export default function Products() {
-  const [tab, setTab] = useState('products')
+  const [tab, setTab] = useState<'products' | 'categories'>('products')
 
-  // ── Products ──
-  const [allProducts, setAllProducts]       = useState<any[]>([])
+  // ── Products (Catalog master data only; stock control lives in Inventory) ──
+  const [allProducts, setAllProducts] = useState<Product[]>([])
   const [loadingProducts, setLoadingProducts] = useState(false)
-  const [productModal, setProductModal]     = useState<any>(null)
-  const [productForm, setProductForm]       = useState(emptyProduct)
-  const [editProductId, setEditProductId]   = useState<any>(null)
-  const [savingProduct, setSavingProduct]   = useState(false)
-  const [lowStock, setLowStock]             = useState<any[]>([])
+  const [productModal, setProductModal] = useState<'create' | 'edit' | null>(null)
+  const [productForm, setProductForm] = useState(emptyProduct)
+  const [editProductId, setEditProductId] = useState<number | null>(null)
+  const [savingProduct, setSavingProduct] = useState(false)
 
   // ── Categories ──
-  const [categories, setCategories]             = useState<any[]>([])
+  const [categories, setCategories] = useState<Category[]>([])
   const [loadingCategories, setLoadingCategories] = useState(false)
-  const [categoryModal, setCategoryModal]       = useState<any>(null)
-  const [categoryForm, setCategoryForm]         = useState({ name: '' })
-  const [editCategoryId, setEditCategoryId]     = useState<any>(null)
-  const [savingCategory, setSavingCategory]     = useState(false)
-  const { confirm }                             = useConfirmStore()
+  const [categoryModal, setCategoryModal] = useState<'create' | 'edit' | null>(null)
+  const [categoryForm, setCategoryForm] = useState({ name: '' })
+  const [editCategoryId, setEditCategoryId] = useState<number | null>(null)
+  const [savingCategory, setSavingCategory] = useState(false)
+  const { confirm } = useConfirmStore()
 
   // ── Load ──
   const loadProducts = async () => {
     setLoadingProducts(true)
-    try { 
+    try {
       setAllProducts(await useProductStore.getState().fetchProducts({}, true))
+    } finally {
+      setLoadingProducts(false)
     }
-    finally { setLoadingProducts(false) }
   }
 
   const loadCategories = async () => {
     setLoadingCategories(true)
-    try { 
-      const res = await getCategories()
-      const raw = res.data.data as any; setCategories(Array.isArray(raw) ? raw : (raw?.data ?? []))
+    try {
+      const res = await getCategories({ limit: 500 })
+      const raw = res.data.data as unknown
+      setCategories(Array.isArray(raw) ? (raw as Category[]) : ((raw as { data?: Category[] })?.data ?? []))
+    } finally {
+      setLoadingCategories(false)
     }
-    finally { setLoadingCategories(false) }
   }
 
   useEffect(() => {
-    loadProducts()
-    loadCategories()
-    getLowStock().then(r => { const d = (r.data as any).data; setLowStock(Array.isArray(d) ? d : (d?.data ?? [])) })
+    void loadProducts()
+    void loadCategories()
   }, [])
 
   // ── Product actions ──
@@ -85,7 +99,8 @@ export default function Products() {
     setEditProductId(null)
     setProductModal('create')
   }
-  const openEditProduct = (p: any) => {
+
+  const openEditProduct = (p: Product) => {
     const extras = p.additional_barcodes || []
     setProductForm({
       ...p,
@@ -95,7 +110,7 @@ export default function Products() {
       unit_type: p.unit_type ?? (p.sell_by_weight === 1 ? 'weight' : 'piece'),
       barcodes: [p.barcode || '', ...extras],
       sizes: p.sizes || [],
-    })
+    } as typeof emptyProduct)
     setEditProductId(p.id)
     setProductModal('edit')
   }
@@ -106,61 +121,103 @@ export default function Products() {
     setSavingProduct(true)
     try {
       if (productModal === 'create') {
-        await createProduct(payload as any)
+        await createProduct(payload as unknown as Partial<Product>)
         toast.success('تم إضافة المنتج')
-      } else {
-        await updateProduct(editProductId, payload as any)
+      } else if (editProductId !== null) {
+        await updateProduct(editProductId, payload as unknown as Partial<Product>)
         toast.success('تم تحديث المنتج')
       }
       setProductModal(null)
-      loadProducts()
+      void loadProducts()
       useProductStore.getState().invalidateCache()
-    } catch (err) { toast.error(formatProductApiError(err)) }
-    finally { setSavingProduct(false) }
+    } catch (err) {
+      toast.error(formatProductApiError(err))
+    } finally {
+      setSavingProduct(false)
+    }
   }
 
-  const handleDeleteProduct = async (id: any, name: string) => {
+  const handleDeleteProduct = async (id: number, name: string) => {
     if (!(await confirm(`هل تريد حذف "${name}"؟`))) return
-    try { 
+    try {
       await deleteProduct(id)
       toast.success('تم حذف المنتج')
-      loadProducts()
+      void loadProducts()
       useProductStore.getState().invalidateCache()
+    } catch (err) {
+      toast.error(extractApiError(err, 'حدث خطأ أثناء الحذف'))
     }
-    catch (err) { toast.error(extractApiError(err, 'حدث خطأ أثناء الحذف')) }
   }
 
   // ── Category actions ──
-  const openCreateCategory = () => { setCategoryForm({ name: '' }); setEditCategoryId(null); setCategoryModal('create') }
-  const openEditCategory   = (c: any) => { setCategoryForm({ name: c.name }); setEditCategoryId(c.id); setCategoryModal('edit') }
-
-  const handleSaveCategory = async () => {
-    if (!categoryForm.name.trim()) { toast.error('اسم الفئة مطلوب'); return }
-    setSavingCategory(true)
-    try {
-      if (categoryModal === 'create') { await createCategory(categoryForm); toast.success('تم إضافة الفئة') }
-      else { await updateCategory(editCategoryId, categoryForm); toast.success('تم تحديث الفئة') }
-      setCategoryModal(null); loadCategories()
-    } catch (err) { toast.error(extractApiError(err, 'حدث خطأ')) }
-    finally { setSavingCategory(false) }
+  const openCreateCategory = () => {
+    setCategoryForm({ name: '' })
+    setEditCategoryId(null)
+    setCategoryModal('create')
+  }
+  const openEditCategory = (c: Category) => {
+    setCategoryForm({ name: c.name })
+    setEditCategoryId(c.id)
+    setCategoryModal('edit')
   }
 
-  const handleDeleteCategory = async (id: any, name: string) => {
+  const handleSaveCategory = async () => {
+    if (!categoryForm.name.trim()) {
+      toast.error('اسم الفئة مطلوب')
+      return
+    }
+    setSavingCategory(true)
+    try {
+      if (categoryModal === 'create') {
+        await createCategory(categoryForm)
+        toast.success('تم إضافة الفئة')
+      } else if (editCategoryId !== null) {
+        await updateCategory(editCategoryId, categoryForm)
+        toast.success('تم تحديث الفئة')
+      }
+      setCategoryModal(null)
+      void loadCategories()
+    } catch (err) {
+      toast.error(extractApiError(err, 'حدث خطأ'))
+    } finally {
+      setSavingCategory(false)
+    }
+  }
+
+  const handleDeleteCategory = async (id: number, name: string) => {
     if (!(await confirm(`هل تريد حذف فئة "${name}"؟ سيتم إلغاء ربط المنتجات بها.`))) return
-    try { await deleteCategory(id); toast.success('تم حذف الفئة'); loadCategories(); loadProducts() }
-    catch (err) { toast.error(extractApiError(err, 'حدث خطأ أثناء الحذف')) }
+    try {
+      await deleteCategory(id)
+      toast.success('تم حذف الفئة')
+      void loadCategories()
+      void loadProducts()
+    } catch (err) {
+      toast.error(extractApiError(err, 'حدث خطأ أثناء الحذف'))
+    }
   }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
 
       {/* Header */}
-      <div className="page-header">
-        <h2>{tab === 'products' ? 'المنتجات' : 'الفئات'}</h2>
-        {tab === 'products'
-          ? <button className="btn btn-primary" onClick={openCreateProduct}><Plus size={16} /> إضافة منتج</button>
-          : <button className="btn btn-primary" onClick={openCreateCategory}><Plus size={16} /> إضافة فئة</button>
-        }
+      <div className="page-header" style={{ flexWrap: 'wrap', gap: '0.75rem' }}>
+        <div>
+          <h2 style={{ margin: 0 }}>{tab === 'products' ? 'كتالوج المنتجات والأسعار' : 'الفئات'}</h2>
+          <p style={{ margin: '0.2rem 0 0', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+            {tab === 'products'
+              ? 'إدارة بيانات الأصناف، التسعير، هوامش الربح، الباركودات، المقاسات، وطباعة الملصقات.'
+              : 'تنظيم فئات الأصناف لسهولة التصفية والتقارير.'}
+          </p>
+        </div>
+        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+          <Link to="/inventory" className="btn btn-ghost btn-sm" style={{ textDecoration: 'none' }}>
+            <Warehouse size={15} /> إدارة الكميات في المخزون ←
+          </Link>
+          {tab === 'products'
+            ? <button className="btn btn-primary" onClick={openCreateProduct}><Plus size={16} /> إضافة منتج</button>
+            : <button className="btn btn-primary" onClick={openCreateCategory}><Plus size={16} /> إضافة فئة</button>
+          }
+        </div>
       </div>
 
       {/* Tabs */}
@@ -183,7 +240,6 @@ export default function Products() {
             allProducts={allProducts}
             loadingProducts={loadingProducts}
             categories={categories}
-            lowStock={lowStock}
             onEditProduct={openEditProduct}
             onDeleteProduct={handleDeleteProduct}
           />
@@ -239,7 +295,9 @@ export default function Products() {
             </div>
             <div>
               <label style={{ fontSize: '0.85rem', fontWeight: 600, display: 'block', marginBottom: '0.4rem' }}>اسم الفئة *</label>
-              <input className="input input-lg" placeholder="مثال: مشروبات، مواد غذائية..."
+              <input
+                className="input input-lg"
+                placeholder="مثال: مشروبات، مواد غذائية..."
                 value={categoryForm.name}
                 onChange={(e) => setCategoryForm({ name: e.target.value })}
                 onKeyDown={(e) => e.key === 'Enter' && handleSaveCategory()}

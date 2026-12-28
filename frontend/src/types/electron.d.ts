@@ -135,6 +135,7 @@ interface Window {
     pickUpdateFile?: () => Promise<PickedUpdateFile>;
     applyLocalUpdateFile?: (path: string) => Promise<UpdateApplyOutcome>;
     applyOnlineUpdate?: (channel: 'stable' | 'beta') => Promise<UpdateApplyOutcome>;
+    setZoom?: (factor: number) => Promise<number>;
     printer?: {
       listPrinters: () => Promise<SystemPrinterInfo[]>;
       printBitmap: (payload: PrintBitmapPayload) => Promise<PrintJobResult>;

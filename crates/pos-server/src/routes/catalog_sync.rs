@@ -6,6 +6,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use pos_core::permissions::PERM_PRODUCTS_VIEW;
 use pos_core::AppError;
+use pos_db::{generate_random_hex, PgPool};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use subtle::ConstantTimeEq;
@@ -29,6 +30,42 @@ struct SyncCheckpoint {
     mode: String,
     position: i64,
     catalog_version: i64,
+    #[serde(default)]
+    catalog_epoch: Option<String>,
+}
+
+async fn load_or_init_catalog_epoch(pool: &PgPool) -> Result<String, ApiError> {
+    let existing: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'catalog_epoch' LIMIT 1")
+            .fetch_optional(pool)
+            .await
+            .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
+    if let Some(val) = existing
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(val);
+    }
+
+    let fresh = generate_random_hex(16);
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES ('catalog_epoch', $1)
+         ON CONFLICT (key) DO NOTHING",
+    )
+    .bind(&fresh)
+    .execute(pool)
+    .await
+    .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
+
+    let persisted: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'catalog_epoch' LIMIT 1")
+            .fetch_optional(pool)
+            .await
+            .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
+    Ok(persisted
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fresh))
 }
 
 fn encode_checkpoint(secret: &str, state: &SyncCheckpoint) -> Result<String, ApiError> {
@@ -110,6 +147,8 @@ pub async fn sync_catalog(
         }
     };
 
+    let catalog_epoch = load_or_init_catalog_epoch(pool).await?;
+
     let current_version: i64 = sqlx::query_scalar(
         "SELECT COALESCE(MAX(id), 0)
          FROM product_catalog_changes
@@ -121,10 +160,12 @@ pub async fn sync_catalog(
     .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
 
     // After a database restore or factory reset, a valid HMAC-signed checkpoint from before
-    // the restore can point beyond `current_version`. Fall back cleanly to a full snapshot.
-    let stale_after_restore = checkpoint_state
-        .as_ref()
-        .is_some_and(|s| s.mode == "delta" && s.position > current_version);
+    // the restore can have a mismatched `catalog_epoch` or point beyond `current_version`.
+    // Fall back cleanly to a full snapshot so Desktop and Mobile/LAN clients heal automatically.
+    let stale_after_restore = checkpoint_state.as_ref().is_some_and(|s| {
+        s.catalog_epoch.as_deref() != Some(catalog_epoch.as_str())
+            || (s.mode == "delta" && s.position > current_version)
+    });
 
     let is_snapshot = stale_after_restore
         || checkpoint_state
@@ -193,6 +234,7 @@ pub async fn sync_catalog(
                 mode: "snapshot".to_string(),
                 position: last_id,
                 catalog_version,
+                catalog_epoch: Some(catalog_epoch.clone()),
             }
         } else {
             SyncCheckpoint {
@@ -201,6 +243,7 @@ pub async fn sync_catalog(
                 mode: "delta".to_string(),
                 position: catalog_version,
                 catalog_version,
+                catalog_epoch: Some(catalog_epoch.clone()),
             }
         };
         let next_checkpoint = encode_checkpoint(&state.config.csrf_secret, &next_state)?;
@@ -211,6 +254,7 @@ pub async fn sync_catalog(
             "data": data,
             "catalog_scope": format!("branch:{branch_id}"),
             "catalog_version": catalog_version,
+            "catalog_epoch": catalog_epoch,
             "pagination": {
                 "type": "cursor",
                 "mode": "snapshot",
@@ -310,6 +354,7 @@ pub async fn sync_catalog(
         mode: "delta".to_string(),
         position: last_sequence,
         catalog_version: current_version,
+        catalog_epoch: Some(catalog_epoch.clone()),
     };
     let next_checkpoint = encode_checkpoint(&state.config.csrf_secret, &next_state)?;
 
@@ -319,6 +364,7 @@ pub async fn sync_catalog(
         "data": data,
         "catalog_scope": format!("branch:{branch_id}"),
         "catalog_version": current_version,
+        "catalog_epoch": catalog_epoch,
         "pagination": {
             "type": "cursor",
             "mode": "delta",

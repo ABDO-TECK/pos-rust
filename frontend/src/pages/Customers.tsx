@@ -102,7 +102,7 @@ export default function Customers() {
       )
       setCustomers(Array.isArray(response.data.data) ? response.data.data : [])
       setCurrentPage(response.data.pagination?.page ?? page)
-      setTotalPages(response.data.pagination?.pages ?? 1)
+      setTotalPages(Math.max(1, response.data.pagination?.pages ?? response.data.pagination?.last_page ?? 1))
     }
     catch (err) {
       if (!signal?.aborted) toast.error(extractApiError(err, 'فشل تحميل العملاء'))

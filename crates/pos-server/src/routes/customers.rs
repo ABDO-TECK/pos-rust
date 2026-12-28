@@ -433,8 +433,10 @@ pub async fn index(
         "data": data,
         "pagination": {
             "page": page,
+            "per_page": limit,
             "limit": limit,
             "total": total,
+            "last_page": pages,
             "pages": pages,
         }
     })))

@@ -1,4 +1,4 @@
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -22,7 +22,17 @@ pub struct BranchRecord {
     pub address: Option<String>,
     pub phone: Option<String>,
     pub is_active: bool,
+    pub users_count: i64,
+    pub products_count: i64,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListBranchesQuery {
+    pub search: Option<String>,
+    pub status: Option<String>,
+    pub page: Option<i64>,
+    pub limit: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -36,20 +46,110 @@ pub struct BranchPayload {
 pub async fn index(
     State(state): State<AppState>,
     auth: AuthContext,
-) -> Result<Json<ApiResponse<Vec<BranchRecord>>>, ApiError> {
+    Query(query): Query<ListBranchesQuery>,
+) -> Result<Json<Value>, ApiError> {
     auth.require_permission(&state, PERM_BRANCHES_VIEW).await?;
     let pool = require_pool(&state)?;
 
-    let branches: Vec<BranchRecord> = sqlx::query_as(
-        "SELECT id, name, address, phone, is_active, created_at
-         FROM branches
-         ORDER BY id ASC",
+    let page = query.page.unwrap_or(1).clamp(1, 1000);
+    let per_page = query.limit.unwrap_or(20).clamp(1, 100);
+    let offset = (page - 1) * per_page;
+
+    let search = query
+        .search
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let search_like = search.as_ref().map(|s| format!("%{s}%"));
+
+    let status_filter: Option<bool> = match query
+        .status
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("active") | Some("1") | Some("true") => Some(true),
+        Some("inactive") | Some("0") | Some("false") => Some(false),
+        _ => None,
+    };
+
+    let (summary_total, summary_active, summary_inactive): (i64, i64, i64) = sqlx::query_as(
+        "SELECT
+            COUNT(*),
+            COUNT(*) FILTER (WHERE is_active = TRUE),
+            COUNT(*) FILTER (WHERE is_active = FALSE)
+         FROM branches",
     )
+    .fetch_one(pool)
+    .await
+    .map_err(|err| ApiError::from(pos_core::AppError::Database(err.to_string())))?;
+
+    let filtered_total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)
+         FROM branches b
+         WHERE ($1::bool IS NULL OR b.is_active = $1)
+           AND (
+               $2::text IS NULL
+               OR b.name ILIKE $2
+               OR COALESCE(b.address, '') ILIKE $2
+               OR COALESCE(b.phone, '') ILIKE $2
+           )",
+    )
+    .bind(status_filter)
+    .bind(&search_like)
+    .fetch_one(pool)
+    .await
+    .map_err(|err| ApiError::from(pos_core::AppError::Database(err.to_string())))?;
+
+    let branches: Vec<BranchRecord> = sqlx::query_as(
+        "SELECT b.id, b.name, b.address, b.phone, b.is_active,
+                (SELECT COUNT(*) FROM users u WHERE u.branch_id = b.id) AS users_count,
+                (SELECT COUNT(*) FROM products p
+                 WHERE p.branch_id = b.id AND p.deleted_at IS NULL) AS products_count,
+                b.created_at
+         FROM branches b
+         WHERE ($1::bool IS NULL OR b.is_active = $1)
+           AND (
+               $2::text IS NULL
+               OR b.name ILIKE $2
+               OR COALESCE(b.address, '') ILIKE $2
+               OR COALESCE(b.phone, '') ILIKE $2
+           )
+         ORDER BY b.id ASC
+         LIMIT $3 OFFSET $4",
+    )
+    .bind(status_filter)
+    .bind(&search_like)
+    .bind(per_page)
+    .bind(offset)
     .fetch_all(pool)
     .await
     .map_err(|err| ApiError::from(pos_core::AppError::Database(err.to_string())))?;
 
-    Ok(Json(ApiResponse::success("ok", branches)))
+    let last_page = if filtered_total == 0 {
+        1
+    } else {
+        (filtered_total + per_page - 1) / per_page
+    };
+
+    Ok(Json(json!({
+        "status": "success",
+        "message": "ok",
+        "data": branches,
+        "summary": {
+            "total": summary_total,
+            "active": summary_active,
+            "inactive": summary_inactive,
+        },
+        "pagination": {
+            "page": page,
+            "per_page": per_page,
+            "limit": per_page,
+            "total": filtered_total,
+            "last_page": last_page,
+            "pages": last_page,
+        }
+    })))
 }
 
 pub async fn store(

@@ -13,8 +13,10 @@ import { buildReceiptHTML, buildPurchaseReceiptHTML } from './receiptBuilder'
 import {
   renderBarcodeLabelsToMono1,
   renderHtmlToMono1Fallback,
+  renderLedgerStatementToMono1,
   renderPurchaseReceiptToMono1,
   renderReceiptToMono1,
+  type LedgerStatementPrintData,
 } from './printRenderer'
 
 export type QZStatus = 'idle' | 'connecting' | 'ready' | 'error' | 'unavailable'
@@ -207,6 +209,27 @@ export async function printBarcodeLabels(
     cut_paper: cfg.cutPaper,
     open_drawer: false,
     job_name: 'POS Barcode Labels',
+  })
+}
+
+/** Prints a customer or supplier ledger statement directly via the native Rust print engine. */
+export async function printLedgerStatement(
+  data: LedgerStatementPrintData,
+  settings: ReceiptSettings = {},
+  printerName: string | null = null,
+  paperSize = 'A4',
+): Promise<void> {
+  const cfg = getPrinterConfig()
+  const targetPrinter = printerName ?? cfg.printerName
+  if (!targetPrinter) throw new Error('لم يتم اختيار طابعة')
+  const bitmap = await renderLedgerStatementToMono1(data, settings, paperSize)
+  await sendBitmapJob({
+    printer_name: targetPrinter,
+    ...bitmap,
+    mode: cfg.mode,
+    cut_paper: paperSize !== 'A4' && cfg.cutPaper,
+    open_drawer: false,
+    job_name: data.title,
   })
 }
 

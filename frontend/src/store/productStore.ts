@@ -5,6 +5,7 @@ import { extractApiError } from '../utils/apiError'
 import { getProducts, getProductCatalogPage, getCategories, getProductByBarcode } from '../api/endpoints'
 import {
   applyProductCatalogPage,
+  clearAllCache,
   getProductCatalogState,
   getProductsFromIDB,
   getProductByBarcodeFromIDB,
@@ -50,6 +51,7 @@ interface ProductState {
   findByBarcode: (barcode: string) => Promise<(Product & { scanned_as_box?: boolean }) | null>;
   setProducts: (products: Product[]) => void;
   invalidateCache: () => void;
+  resetAndSync: () => Promise<Product[]>;
 }
 
 function isFullCatalogRequest(params?: FetchParams): boolean {
@@ -446,6 +448,20 @@ const useProductStore = create<ProductState>((set, get) => ({
     storeHasFullCatalog = false
     storeFullCatalogScope = null
     set({ lastFetched: null })
+  },
+
+  /** مسح الكاش المحلي بالكامل وإعادة المزامنة من الصفر (بعد استعادة قاعدة البيانات أو عند فقدان منتج) */
+  resetAndSync: async () => {
+    try {
+      await clearAllCache()
+    } catch {
+      // Best-effort clear.
+    }
+    activeFlight = null
+    storeHasFullCatalog = false
+    storeFullCatalogScope = null
+    set({ products: [], lastFetched: null })
+    return get().fetchProducts({}, true)
   },
 }))
 

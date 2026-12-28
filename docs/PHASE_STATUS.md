@@ -1,17 +1,30 @@
 # حالة تقدم مراحل التحول (Phase Status)
 
 - **المستودع العام على GitHub:** https://github.com/ABDO-TECK/pos-rust
-- **الإصدار المنشور حالياً:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-beta.5
+- **الإصدار المنشور حالياً:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-beta.6
 - **المسار المحلي:** `c:\xampp\htdocs\pos-rust`
 - **القناة الحالية:** `beta`
-- **الإصدار الحالي:** `0.1.0-beta.5`
-- **المرحلة المكتملة:** المرحلة 9 — مسار **Beta** (`v0.1.0-beta.5`: إعادة تصميم المخزون مع Pagination وإحصائيات شاملة للفرع، معالجة تحذيرَي `/products/sync` و`/refresh`، تسجيل الدخول الدائم المشفّر DPAPI، محرك طباعة Rust مدمج بالكامل بديل QZ Tray، محرك Binary Delta حقيقي مع رفع وتثبيت ملفات التحديث محلياً، وتلميع شاشة البداية والواجهة بالكامل)
+- **الإصدار الحالي:** `0.1.0-beta.6`
+- **المرحلة المكتملة:** المرحلة 9 — مسار **Beta** (`v0.1.0-beta.6`: إصلاح خطأ `Product ID 1 not found` بعد استعادة النسخ القديمة وعلى الهاتف/LAN عبر `catalog_epoch` ومولّد UUID v4 آمن، الفصل الكامل بين صفحتي المنتجات والمخزون، طباعة كشوف حسابات العملاء والموردين مباشرة عبر محرك Rust المدمج، إزالة تحذيرات `401` عند بدء التشغيل، إعادة بناء صفحة الفروع، إضافة App Zoom، تعميم Pagination وتوحيد استجابة الخادم، وإصلاح تداخل بطاقات المنتجات والتكيّف مع Zoom)
 
 ---
 
 ## سجل المراحل
 
-### المرحلة 9 (تحديث `v0.1.0-beta.5` — الحالية)
+### المرحلة 9 (تحديث `v0.1.0-beta.6` — الحالية)
+- **المشكلة (Issue #6):** ظهور `Product ID 1 not found` عند بيع منتجات مستوردة من نسخة MySQL قديمة أو أي منتج من الهاتف/LAN، تشابه وتكرار الوظائف بين صفحتي المنتجات والمخزون، فشل طباعة كشف حساب المورد والعميل، تحذيرات `401` على `/api/sse/inventory` و`/api/v1/settings` عند بدء التشغيل، عطب واجهة الفروع، غياب Zoom عبر `Ctrl + +`، نقص الـ Pagination في عدة أقسام، وخروج السعر خارج حدود بطاقات المنتجات في POS والموردين.
+- **ما تم تنفيذه:**
+  - **إصلاح المبيعات والمزامنة بعد الاستعادة وعلى LAN:** تدوير `settings.catalog_epoch` عند استعادة MySQL القديمة أو PostgreSQL أو إعادة ضبط المصنع، والتحقق منه في `/api/v1/products/sync` لإجبار الأجهزة على جلب لقطة كاملة، تطبيع `branch_id` في `legacy_mysql_restore.rs` حتى لو كانت القيمة غائبة، إضافة تشخيص واضح و`missing_product_id` في `sales.rs`، إضافة `frontend/src/utils/uuid.ts`، تجديد `idempotency_key` عند أخطاء `400`/`422`، تصفية السلة والكاش عند الاستعادة و`resetAndSync`، وحماية `cartStore.ts`.
+  - **الفصل الكامل بين `المنتجات` و`المخزون`:** تحويل `Products.tsx`/`ProductsTab.tsx` لإدارة الكتالوج والأسعار وتكلفة الشراء وهوامش الربح والباركودات والمقاسات وطباعة الملصقات ونوع الوحدة فقط مع رابط سريع للمخزون، بينما تبقى الكميات وحدود التنبيه والنواقص والتقييم والتعديلات حصراً في `Inventory.tsx`.
+  - **طباعة كشف حساب العملاء والموردين عبر محرك Rust المدمج:** إضافة `renderLedgerStatementToMono1` و`printLedgerStatement` (`Canvas2D -> printBitmap`) بدقة A4 واضحة للغة العربية RTL، وزر مستقل لتصدير PDF، وإصلاح عرض الأخطاء النصية في `useQZPrinter.ts` واستبدال `alert()` بـ `toast.error()`.
+  - **إزالة تحذيرات `401` عند بدء التشغيل:** ربط `SettingsLoader` و`SSELoader` و`OfflineSyncManager` بـ `_hasHydrated && !sessionRefreshRequired`، ومنع فتح `EventSource` غير المصادق عليه على سطح المكتب قبل توفر `Bearer` token.
+  - **إعادة بناء صفحة الفروع (`Branches.tsx` + `Branches.module.css`):** ترقية `GET /api/v1/branches` لدعم البحث والحالة و`summary` و`users_count`/`products_count` و`pagination`، وبناء واجهة عربية كاملة بمودال حديث وشارات الحالة وتبديل التفعيل.
+  - **إضافة App Zoom:** أمر Tauri `set_window_zoom` مع `zoomStore.ts` و`useAppZoom.ts` (`Ctrl`+`+`/`-`/`0` و`Ctrl`+Wheel وأزرار في الشريط الجانبي) وحفظ النسبة مع بديل CSS للويب.
+  - **تعميم Pagination وتوحيد استجابة الخادم:** توحيد حقول `pages`/`last_page`/`limit`/`per_page` في جميع مسارات القوائم الخلفية، وإضافة `Pagination` إلى `Users`، `ExpenseLogTab`، `ExpenseCategoriesTab`، `Branches`، شبكة `POS`، شبكة `ReceiveGoods`، `CustomerLedgerTable`، و`SupplierLedgerTable`.
+  - **إصلاح تداخل بطاقات المنتجات والتكيّف مع Zoom:** تحديث `.product-grid` و`.product-card` المشتركة في `layout.css` و`Pos.module.css` و`Suppliers.module.css` و`PosHelpers.tsx` و`ReceiveGoodsProductCard.tsx` لمنع خروج الأسعار أو الشارات خارج البطاقة.
+  - **الاختبارات:** إضافة `legacy_mysql_restore_resets_catalog_epoch_and_allows_desktop_and_lan_sales` في `e2e_beta.rs`، و`security_branches_rbac_and_forged_catalog_epoch_checkpoint` في `security_baseline.rs`، و`stress_concurrent_sales_on_restored_legacy_products` في `stress_baseline.rs`.
+
+### المرحلة 9 (تحديث `v0.1.0-beta.5`)
 - **المشكلة (Issue #5):** عطب ألوان وتصميم شريط المخزون المنخفض وتراكم 50+ منتج بدون Pagination، تحذيرات `422` في `/api/v1/products/sync` و`401` في `/api/v1/refresh`، فقدان الجلسة عند إغلاق التطبيق، عدم عمل الطباعة لاعتمادها على QZ Tray الخارجي، غياب اختبار وتطبيق فعلي لتحديثات Binary Delta ورفع ملف تحديث محلي، ووجود تفاصيل تطويرية على شاشة الإقلاع وداخل الإعدادات.
 - **ما تم تنفيذه:**
   - **إعادة تصميم إدارة المخزون + Pagination حقيقي:** تحديث `crates/pos-server/src/routes/inventory.rs` لإضافة تصفية الحالة (`all`/`low`/`low_only`/`out`/`healthy`) والترتيب وحساب `summary` على مستوى الفرع بالكامل، وإعادة بناء `Inventory.tsx` و`Inventory.module.css` بشريط تنبيه مدمج متوافق مع الوضع الداكن والفاتح وتبويبات تصفية وPagination ومودال تعديل يدعم `set`/`add`/`subtract`.

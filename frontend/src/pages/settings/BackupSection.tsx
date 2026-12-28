@@ -4,6 +4,8 @@ import toast from 'react-hot-toast'
 import { downloadBackup, restoreBackup } from '../../api/endpoints'
 import useProductStore from '../../store/productStore'
 import useSettingsStore from '../../store/settingsStore'
+import useCartStore from '../../store/cartStore'
+import { clearAllCache } from '../../utils/idb'
 import { useConfirmStore } from '../../store/confirmStore'
 import SectionTitle from '../../components/common/SectionTitle'
 import { extractApiError } from '../../utils/apiError'
@@ -72,6 +74,8 @@ export default function BackupSection() {
           throw new Error(result.error || 'فشل استعادة قاعدة البيانات')
         }
         toast.success('تمت استعادة قاعدة البيانات بنجاح')
+        await clearAllCache().catch(() => undefined)
+        useCartStore.getState().clearCart()
         useProductStore.getState().invalidateCache()
         await fetchSettings()
       } catch (err: unknown) {
@@ -90,6 +94,8 @@ export default function BackupSection() {
       const result = await restoreBackup()
       if (result.cancelled) return
       toast.success('تمت استعادة قاعدة البيانات بنجاح')
+      await clearAllCache().catch(() => undefined)
+      useCartStore.getState().clearCart()
       useProductStore.getState().invalidateCache()
       await fetchSettings()
     } catch (err: unknown) {

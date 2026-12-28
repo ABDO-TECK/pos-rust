@@ -1,8 +1,9 @@
-import type { Dispatch, SetStateAction } from 'react'
-import { ArrowRight, Phone, PlusCircle } from 'lucide-react'
+import { useState, type Dispatch, type SetStateAction } from 'react'
+import { ArrowRight, Download, Phone, PlusCircle, Printer, Settings } from 'lucide-react'
 import { formatCurrency } from '../../utils/formatters'
-import { QZPrintButton } from '../../components/QZPrinterUI'
 import { exportCustomerLedgerPDF } from '../../utils/pdfExport'
+import { printLedgerStatement } from '../../utils/qzPrint'
+import useSettingsStore from '../../store/settingsStore'
 import toast from 'react-hot-toast'
 import CustomerLedgerTable from './components/CustomerLedgerTable'
 import type useQZPrinter from '../../hooks/useQZPrinter'
@@ -36,7 +37,57 @@ export default function CustomerLedgerPanel({
   onDeleteEntry,
   onViewInvoice
 }: CustomerLedgerPanelProps) {
+  const settings = useSettingsStore()
+  const [directPrinting, setDirectPrinting] = useState(false)
+
   if (!ledgerData) return null
+
+  const handleDirectPrint = async () => {
+    if (!qz.selectedPrinter) {
+      qz.setShowPrinterPicker(true)
+      return
+    }
+    setDirectPrinting(true)
+    try {
+      const entries = ledgerData.entries ?? []
+      const totalDebit = entries.filter((e) => e.id !== null).reduce((s, e) => s + Number(e.debit || 0), 0)
+      const totalCredit = entries.filter((e) => e.id !== null).reduce((s, e) => s + Number(e.credit || 0), 0)
+      await printLedgerStatement(
+        {
+          title: 'كشف حساب عميل',
+          partyLabel: 'العميل',
+          partyName: ledgerData.customer.name,
+          partyPhone: ledgerData.customer.phone,
+          partyAddress: ledgerData.customer.address,
+          totalDebit,
+          totalCredit,
+          finalBalance: Number(ledgerData.balance || 0),
+          balanceLabel: 'الرصيد المستحق',
+          entries: entries.map((e) => ({
+            date: e.date ?? null,
+            description: e.description ?? '—',
+            debit: e.debit,
+            credit: e.credit,
+            balance: e.balance,
+          })),
+        },
+        {
+          storeName: settings.storeName,
+          storeLogo: settings.storeLogo,
+          taxEnabled: settings.taxEnabled,
+          taxRate: settings.taxRate,
+        },
+        qz.selectedPrinter,
+        'A4',
+      )
+      toast.success('تمت الطباعة بنجاح')
+    } catch (err) {
+      const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : 'فشلت عملية الطباعة'
+      toast.error(`فشل الطباعة: ${msg}`)
+    } finally {
+      setDirectPrinting(false)
+    }
+  }
 
   return (
     <div className="split-detail">
@@ -71,24 +122,38 @@ export default function CustomerLedgerPanel({
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: '0.4rem' }}>
+          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
             <button className="btn btn-primary btn-sm" style={{ padding: '0.4rem 0.8rem', justifyContent: 'center' }} onClick={() => setPayModal(true)}>
               <PlusCircle size={15} /> تسجيل دفعة
             </button>
-            <QZPrintButton
-              qzReady={qz.qzReady}
-              printing={qz.printing}
-              onQZPrint={async () => {
-                const b64 = await exportCustomerLedgerPDF(ledgerData.customer.id, true)
-                if (!b64) return
-                const r = await qz.qzPrintPDF(b64)
-                if (r.ok) toast.success('تمت الطباعة بنجاح')
-                else if (r.error) toast.error('فشل الطباعة: ' + r.error)
-              }}
-              onPickPrinter={() => qz.setShowPrinterPicker(true)}
-              onBrowserPrint={() => exportCustomerLedgerPDF(ledgerData.customer.id)}
-              label="طباعة وتصدير"
-            />
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              style={{ padding: '0.4rem 0.8rem', justifyContent: 'center' }}
+              disabled={directPrinting || ledgerLoading}
+              onClick={() => void handleDirectPrint()}
+              title="طباعة مباشرة عبر محرك النظام"
+            >
+              {directPrinting ? <span className="spinner" style={{ width: 14, height: 14 }} /> : <Printer size={15} />}
+              {directPrinting ? 'جاري…' : 'طباعة الكشف'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ padding: '0.4rem 0.7rem' }}
+              onClick={() => void exportCustomerLedgerPDF(ledgerData.customer.id)}
+              title="تصدير كشف الحساب بصيغة PDF"
+            >
+              <Download size={15} /> PDF
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              onClick={() => qz.setShowPrinterPicker(true)}
+              title="اختيار الطابعة"
+            >
+              <Settings size={15} />
+            </button>
           </div>
         </div>
       </div>

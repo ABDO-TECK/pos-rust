@@ -1,6 +1,8 @@
 import { openDB } from 'idb'
 import type { IDBPDatabase } from 'idb'
 
+import { generateUuidV4 } from './uuid'
+
 const DB_NAME = 'pos_offline'
 const DB_VERSION = 5
 
@@ -305,12 +307,7 @@ export const isCacheStale = async (key: string, maxAgeMs: number = 5 * 60 * 1000
 
 // ── Pending sales ──
 
-const createIdempotencyKey = (): string => {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID()
-  }
-  return `offline-${Date.now()}-${Math.random().toString(16).slice(2)}`
-}
+const createIdempotencyKey = (): string => generateUuidV4()
 
 const MAX_PENDING_SALES = 1000
 const MAX_PENDING_SALE_BYTES = 512 * 1024

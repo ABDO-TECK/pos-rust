@@ -18,9 +18,11 @@ declare global {
     pagination?: {
       type?: 'page' | 'cursor';
       page?: number;
+      per_page?: number;
       limit: number;
       total?: number;
       pages?: number;
+      last_page?: number;
       has_more?: boolean;
       truncated?: boolean;
       mode?: 'snapshot' | 'delta';

@@ -46,7 +46,7 @@ export default function ManageSuppliers() {
       const response = await getSuppliers({ page, limit: 20, search: query || undefined })
       setSuppliers(Array.isArray(response.data.data) ? response.data.data : [])
       setCurrentPage(response.data.pagination?.page ?? page)
-      setTotalPages(response.data.pagination?.pages ?? 1)
+      setTotalPages(Math.max(1, response.data.pagination?.pages ?? response.data.pagination?.last_page ?? 1))
     }
     catch (err) { toast.error(extractApiError(err, 'فشل تحميل الموردين')) }
     finally { setLoading(false) }

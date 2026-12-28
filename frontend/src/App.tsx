@@ -78,17 +78,29 @@ function AdminRoute({ children }: { children: React.ReactNode }) {
 }
 
 function SettingsLoader() {
-  const { isAuthenticated, user } = useAuthStore()
+  const { isAuthenticated, user, _hasHydrated, sessionRefreshRequired } = useAuthStore()
   const fetchSettings = useSettingsStore(s => s.fetchSettings)
-  useEffect(() => { 
-    if (isAuthenticated && user?.force_password_change !== 1) fetchSettings() 
-  }, [isAuthenticated, user?.force_password_change, fetchSettings])
+  useEffect(() => {
+    if (
+      _hasHydrated
+      && isAuthenticated
+      && !sessionRefreshRequired
+      && user?.force_password_change !== 1
+    ) {
+      fetchSettings()
+    }
+  }, [_hasHydrated, isAuthenticated, sessionRefreshRequired, user?.force_password_change, fetchSettings])
   return null
 }
 
 function SSELoader() {
-  const { isAuthenticated, user } = useAuthStore()
-  useInventorySSE(isAuthenticated && user?.force_password_change !== 1)
+  const { isAuthenticated, user, _hasHydrated, sessionRefreshRequired } = useAuthStore()
+  useInventorySSE(
+    _hasHydrated
+    && isAuthenticated
+    && !sessionRefreshRequired
+    && user?.force_password_change !== 1,
+  )
   return null
 }
 

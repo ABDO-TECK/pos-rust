@@ -156,6 +156,19 @@ pub async fn export_sql_backup(pool: &PgPool) -> Result<String, AppError> {
     Ok(dump)
 }
 
+async fn rotate_catalog_epoch(pool: &PgPool) -> Result<(), AppError> {
+    let epoch = crate::generate_random_hex(16);
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES ('catalog_epoch', $1)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()",
+    )
+    .bind(&epoch)
+    .execute(pool)
+    .await
+    .map_err(|err| AppError::Database(err.to_string()))?;
+    Ok(())
+}
+
 /// Restores a PostgreSQL or legacy MySQL SQL backup string and verifies schema integrity.
 pub async fn restore_sql_backup(pool: &PgPool, sql: &str) -> Result<(), AppError> {
     if sql.trim().is_empty() {
@@ -183,6 +196,8 @@ pub async fn restore_sql_backup(pool: &PgPool, sql: &str) -> Result<(), AppError
         .await
         .map_err(|err| AppError::Database(format!("فشل تنفيذ الاستعادة: {err}")))?;
 
+    rotate_catalog_epoch(pool).await?;
+
     let report = verify_database(pool).await?;
     if !report.ok {
         return Err(AppError::Database(format!(
@@ -207,5 +222,6 @@ pub async fn factory_reset_database(pool: &PgPool) -> Result<InitialAdminResult,
         .map_err(|err| AppError::Database(err.to_string()))?;
 
     seed_defaults(pool).await?;
+    rotate_catalog_epoch(pool).await?;
     ensure_initial_admin(pool).await
 }

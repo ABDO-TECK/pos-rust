@@ -12,6 +12,8 @@ import CustomerSection from './payment/CustomerSection'
 import styles from './PaymentModal.module.css'
 import { extractApiError } from '../../utils/apiError'
 import useAuthStore from '../../store/authStore'
+import useProductStore from '../../store/productStore'
+import { generateUuidV4 } from '../../utils/uuid'
 import NumericInput from '../forms/NumericInput'
 
 interface PaymentModalProps {
@@ -38,7 +40,7 @@ export default function PaymentModal({ onClose, onSuccess }: PaymentModalProps) 
   const [loading, setLoading]                 = useState(false)
   const [localDiscount, setLocalDiscount]     = useState(0)
   const [localAmountPaid, setLocalAmountPaid] = useState(0)
-  const idempotencyKey = useRef(globalThis.crypto.randomUUID())
+  const idempotencyKey = useRef(generateUuidV4())
 
   // ── آجل states ──────────────────────────────────────────────
   const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(rebillingCustomerId ?? null)
@@ -184,6 +186,15 @@ export default function PaymentModal({ onClose, onSuccess }: PaymentModalProps) 
         toast('لا يوجد إنترنت — تم حفظ العملية للمزامنة لاحقًا', { icon: '📴', duration: 5000 })
         onClose()
       } else {
+        const resp = (err as { response?: { status?: number; data?: { message?: string; errors?: Record<string, unknown> } } })?.response
+        const status = resp?.status
+        if (status === 400 || status === 422) {
+          idempotencyKey.current = generateUuidV4()
+        }
+        const msg = String(resp?.data?.message ?? '')
+        if (status === 400 && (resp?.data?.errors?.missing_product_id !== undefined || /not found|غير موجود/i.test(msg))) {
+          void useProductStore.getState().resetAndSync().catch(() => undefined)
+        }
         toast.error(extractApiError(err, 'فشل في إتمام البيع'))
       }
     } finally {

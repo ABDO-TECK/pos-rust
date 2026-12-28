@@ -1,6 +1,7 @@
-import { useState, useEffect, type Dispatch, type SetStateAction } from 'react'
+import { useState, useEffect, useMemo, type Dispatch, type SetStateAction } from 'react'
 import { Trash2, ShoppingCart, Check, Package } from 'lucide-react'
 import BarcodeInput from '../../components/pos/BarcodeInput'
+import Pagination from '../../components/Pagination'
 import useProductStore from '../../store/productStore'
 import toast from 'react-hot-toast'
 import { createBulkPurchase, getPurchaseInvoice, getSupplierOption, searchSuppliers } from '../../api/endpoints'
@@ -29,6 +30,8 @@ interface DeliveryData {
   delivery_notes?: string
 }
 
+const GRID_PAGE_SIZE = 48
+
 const normalizeMoney = (value: unknown): number => {
   const parsed = Number(value)
   return Number.isFinite(parsed) ? Math.round(Math.max(0, parsed) * 100) / 100 : 0
@@ -47,26 +50,39 @@ interface ReceiveGoodsProps {
 export default function ReceiveGoods({ cart, setCart, supplierId, setSupplierId, invoiceId, setInvoiceId }: ReceiveGoodsProps) {
   const [selectedSupplier, setSelectedSupplier] = useState<Supplier | null>(null)
   const [allProducts, setAllProducts] = useState<Product[]>([])
-  const [search, setSearch]           = useState('')
-  const [loading, setLoading]         = useState(false)
-  const [confirming, setConfirming]   = useState(false)
-  const [mobileTab, setMobileTab]     = useState('products')
+  const [search, setSearch] = useState('')
+  const [gridPage, setGridPage] = useState(1)
+  const [loading, setLoading] = useState(false)
+  const [confirming, setConfirming] = useState(false)
+  const [mobileTab, setMobileTab] = useState('products')
   const [paymentType, setPaymentType] = useState<'cash' | 'credit'>('cash')
-  const [deposit, setDeposit]         = useState(0)
+  const [deposit, setDeposit] = useState(0)
 
-  // ── Modals states ──────────────────────────────────────────────────
   const [showConfirmModal, setShowConfirmModal] = useState(false)
-  const [invoiceToPrint, setInvoiceToPrint]     = useState<PurchaseInvoice | null>(null)
+  const [invoiceToPrint, setInvoiceToPrint] = useState<PurchaseInvoice | null>(null)
 
   const q = search.trim().toLowerCase()
-  const products = q
-    ? allProducts.filter((p) => {
-        const nm = (p.name || '').toLowerCase().includes(q)
-        const bc = (p.barcode || '').toLowerCase().includes(q)
-        const ex = (p.additional_barcodes || []).some((b) => String(b).toLowerCase().includes(q))
-        return nm || bc || ex
-      })
-    : allProducts
+  const products = useMemo(() => (
+    q
+      ? allProducts.filter((p) => {
+          const nm = (p.name || '').toLowerCase().includes(q)
+          const bc = (p.barcode || '').toLowerCase().includes(q)
+          const ex = (p.additional_barcodes || []).some((b) => String(b).toLowerCase().includes(q))
+          return nm || bc || ex
+        })
+      : allProducts
+  ), [allProducts, q])
+
+  useEffect(() => {
+    setGridPage(1)
+  }, [q])
+
+  const totalGridPages = Math.max(1, Math.ceil(products.length / GRID_PAGE_SIZE))
+  const safeGridPage = Math.min(gridPage, totalGridPages)
+  const gridProducts = useMemo(
+    () => products.slice((safeGridPage - 1) * GRID_PAGE_SIZE, safeGridPage * GRID_PAGE_SIZE),
+    [products, safeGridPage],
+  )
 
   useEffect(() => {
     let fetchInFlight = false
@@ -87,7 +103,7 @@ export default function ReceiveGoods({ cart, setCart, supplierId, setSupplierId,
           if (isInitial) setLoading(false)
         })
     }
-    
+
     fetchAll(true)
     const intervalId = setInterval(() => fetchAll(false), 30000)
     return () => clearInterval(intervalId)
@@ -100,7 +116,7 @@ export default function ReceiveGoods({ cart, setCart, supplierId, setSupplierId,
       targetProduct = {
         ...product.sizes[0],
         unit_type: product.unit_type,
-        sell_by_weight: product.sell_by_weight
+        sell_by_weight: product.sell_by_weight,
       }
     }
 
@@ -111,7 +127,7 @@ export default function ReceiveGoods({ cart, setCart, supplierId, setSupplierId,
       const existing = prev.find((c) => c.product.id === targetProduct.id)
       if (existing) {
         return prev.map((c) =>
-          c.product.id === targetProduct.id ? { ...c, quantity: c.quantity + qtyToAdd } : c
+          c.product.id === targetProduct.id ? { ...c, quantity: c.quantity + qtyToAdd } : c,
         )
       }
       return [
@@ -134,7 +150,7 @@ export default function ReceiveGoods({ cart, setCart, supplierId, setSupplierId,
       const targetProduct = {
         ...newProduct,
         unit_type: parentProduct?.unit_type,
-        sell_by_weight: parentProduct?.sell_by_weight
+        sell_by_weight: parentProduct?.sell_by_weight,
       }
       const existingIndex = prev.findIndex((c) => c.product.id === targetProduct.id && c.product.id !== oldProductId)
       const oldLine = prev.find((c) => c.product.id === oldProductId)
@@ -145,7 +161,7 @@ export default function ReceiveGoods({ cart, setCart, supplierId, setSupplierId,
           .map((c, idx) =>
             idx === existingIndex
               ? { ...c, quantity: c.quantity + oldLine.quantity }
-              : c
+              : c,
           )
           .filter((c) => c.product.id !== oldProductId)
       } else {
@@ -155,16 +171,16 @@ export default function ReceiveGoods({ cart, setCart, supplierId, setSupplierId,
         return prev.map((c) =>
           c.product.id === oldProductId
             ? { ...c, product: targetProduct, cost }
-            : c
+            : c,
         )
       }
     })
   }
 
   const updateLineQuantity = (productId: number, qty: string | number) => {
-    const q = Math.max(0.001, Number.parseFloat(String(qty)) || 0.001)
+    const nextQty = Math.max(0.001, Number.parseFloat(String(qty)) || 0.001)
     setCart((prev) =>
-      prev.map((c) => (c.product.id === productId ? { ...c, quantity: q } : c))
+      prev.map((c) => (c.product.id === productId ? { ...c, quantity: nextQty } : c)),
     )
   }
 
@@ -172,7 +188,7 @@ export default function ReceiveGoods({ cart, setCart, supplierId, setSupplierId,
     const v = Number.parseFloat(String(raw))
     const cost = Number.isFinite(v) && v >= 0 ? v : 0
     setCart((prev) =>
-      prev.map((c) => (c.product.id === productId ? { ...c, cost } : c))
+      prev.map((c) => (c.product.id === productId ? { ...c, cost } : c)),
     )
   }
 
@@ -193,29 +209,28 @@ export default function ReceiveGoods({ cart, setCart, supplierId, setSupplierId,
       const res = await createBulkPurchase({
         replace_invoice_id: invoiceId,
         supplier_id: Number.parseInt(supplierId, 10),
-        items: cart.map(c => ({ product_id: c.product.id, quantity: c.quantity, cost: c.cost, update_cost: true })),
+        items: cart.map((c) => ({ product_id: c.product.id, quantity: c.quantity, cost: c.cost, update_cost: true })),
         payment_type: paymentType,
         deposit: paymentType === 'credit' ? deposit : 0,
-        ...deliveryData
+        ...deliveryData,
       })
 
       const createdInvoiceId = res.data.data?.invoice_id ?? res.data.data?.id
 
       toast.success(
         invoiceId ? 'تم تحديث الفاتورة والمخزون'
-        : paymentType === 'credit'
-          ? `تم تسجيل الشراء الآجل 📋 — المتبقي ${formatCurrency(amountDue)}`
-          : 'تم تسجيل الشراء وتحديث المخزون'
+          : paymentType === 'credit'
+            ? `تم تسجيل الشراء الآجل 📋 — المتبقي ${formatCurrency(amountDue)}`
+            : 'تم تسجيل الشراء وتحديث المخزون',
       )
-      
+
       setCart([])
-      if(setInvoiceId) setInvoiceId(null)
+      if (setInvoiceId) setInvoiceId(null)
       setPaymentType('cash')
       setDeposit(0)
       setMobileTab('products')
       setShowConfirmModal(false)
 
-      // Fetch invoice for printing
       if (createdInvoiceId) {
         getPurchaseInvoice(createdInvoiceId)
           .then((invRes) => {
@@ -226,7 +241,6 @@ export default function ReceiveGoods({ cart, setCart, supplierId, setSupplierId,
           })
       }
 
-      // ── تحديث فوري للمنتجات (تجاوز الكاش) ──────────────────
       useProductStore.getState().fetchProducts({}, true)
         .then((list) => {
           if (list.length > 0) {
@@ -243,7 +257,6 @@ export default function ReceiveGoods({ cart, setCart, supplierId, setSupplierId,
     }
   }
 
-  // F12 Shortcut to open confirm goods modal
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'F12') {
@@ -269,16 +282,20 @@ export default function ReceiveGoods({ cart, setCart, supplierId, setSupplierId,
       <div className="product-grid">
         {loading ? (
           <div style={{ gridColumn: '1/-1', padding: '3rem', textAlign: 'center' }}><span className="spinner" /></div>
-        ) : products.map(p => (
+        ) : gridProducts.map((p) => (
           <ReceiveGoodsProductCard key={p.id} product={p} onAdd={() => { addToCart(p); setMobileTab('cart') }} />
         ))}
       </div>
+      {totalGridPages > 1 && (
+        <div style={{ flexShrink: 0, paddingTop: '0.4rem' }}>
+          <Pagination current={safeGridPage} total={totalGridPages} onPage={setGridPage} />
+        </div>
+      )}
     </div>
   )
 
   const CartPanel = (
     <div className={`card ${styles.cartPanel}`}>
-      {/* Supplier select */}
       <div style={{ flexShrink: 0, borderBottom: '1px solid var(--border)', paddingBottom: '0.75rem', marginBottom: '0.5rem' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700 }}>
@@ -289,11 +306,11 @@ export default function ReceiveGoods({ cart, setCart, supplierId, setSupplierId,
           {cart.length > 0 && (
             <button
               className="btn btn-ghost btn-sm"
-              onClick={() => { 
-                setCart([]); 
-                if(setInvoiceId) setInvoiceId(null); 
-                toast('تم مسح السلة');
-                setTimeout(() => document.getElementById('main-barcode-input')?.focus(), 10);
+              onClick={() => {
+                setCart([])
+                if (setInvoiceId) setInvoiceId(null)
+                toast('تم مسح السلة')
+                setTimeout(() => document.getElementById('main-barcode-input')?.focus(), 10)
               }}
               style={{ color: 'var(--danger)' }}
             >
@@ -317,7 +334,6 @@ export default function ReceiveGoods({ cart, setCart, supplierId, setSupplierId,
         />
       </div>
 
-      {/* Items — scrollable, bounded by parent height */}
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
         {cart.length === 0 ? (
           <div className="empty-state" style={{ padding: '2rem' }}>
@@ -339,7 +355,6 @@ export default function ReceiveGoods({ cart, setCart, supplierId, setSupplierId,
         )}
       </div>
 
-      {/* Total + credit purchase + confirm */}
       <div style={{ flexShrink: 0, borderTop: '1px solid var(--border)', paddingTop: '0.75rem', marginTop: '0.5rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
         {cart.length > 0 && (
           <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700, fontSize: '1rem', paddingBottom: '0.25rem' }}>
@@ -347,8 +362,6 @@ export default function ReceiveGoods({ cart, setCart, supplierId, setSupplierId,
             <span style={{ color: 'var(--secondary)' }}>{formatCurrency(cartTotal)}</span>
           </div>
         )}
-
-
 
         <button
           onClick={() => {
@@ -361,8 +374,9 @@ export default function ReceiveGoods({ cart, setCart, supplierId, setSupplierId,
           disabled={confirming || cart.length === 0}
           className="btn btn-primary btn-lg"
           style={{
-            justifyContent: 'center', width: '100%',
-            ...(paymentType === 'credit' ? { background: 'var(--danger)', borderColor: 'var(--danger)' } : {})
+            justifyContent: 'center',
+            width: '100%',
+            ...(paymentType === 'credit' ? { background: 'var(--danger)', borderColor: 'var(--danger)' } : {}),
           }}
         >
           {confirming ? <span className="spinner" /> : <Check size={18} />}
@@ -375,7 +389,6 @@ export default function ReceiveGoods({ cart, setCart, supplierId, setSupplierId,
 
   return (
     <>
-      {/* Barcode input — flexShrink:0 so it never grows */}
       <div className="card" style={{ padding: '0.75rem', flexShrink: 0 }}>
         <BarcodeInput
           onFilterChange={setSearch}
@@ -384,13 +397,11 @@ export default function ReceiveGoods({ cart, setCart, supplierId, setSupplierId,
         />
       </div>
 
-      {/* Desktop layout — flex:1 + minHeight:0 so it fills exactly what's left */}
       <div className={styles.desktop}>
         {ProductsPanel}
         {CartPanel}
       </div>
 
-      {/* Mobile layout */}
       <div className={styles.mobile}>
         <div className={styles.mobileContent}>
           {mobileTab === 'products' ? ProductsPanel : CartPanel}
