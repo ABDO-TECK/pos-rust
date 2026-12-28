@@ -1197,9 +1197,9 @@ async fn beta5_inventory_pagination_sync_persistence_and_printers_e2e() {
     assert_eq!(status, StatusCode::OK);
     let cookie = merge_cookies(&cookie, &login_headers);
 
-    // Seed 5 products spanning negative, zero, low, and healthy stock.
+    // Seed 5 products spanning negative (oversold/legacy), zero, low, and healthy stock.
     for (name, bc, qty, thr) in [
-        ("سالب", "B5-1", -2.0, 5.0),
+        ("سالب", "B5-1", 0.0, 5.0),
         ("نافد", "B5-2", 0.0, 5.0),
         ("منخفض", "B5-3", 2.0, 5.0),
         ("جيد 1", "B5-4", 15.0, 5.0),
@@ -1223,6 +1223,10 @@ async fn beta5_inventory_pagination_sync_persistence_and_printers_e2e() {
         .await;
         assert_eq!(st, StatusCode::CREATED, "{body}");
     }
+    sqlx::query("UPDATE products SET quantity = -2 WHERE barcode = 'B5-1'")
+        .execute(&pool)
+        .await
+        .expect("simulate negative legacy stock");
 
     // 1. Inventory pagination, filters, sorting, and branch-wide summary.
     let (st, _, p1) = send_json(
