@@ -144,6 +144,14 @@ pub struct SizePayload {
     pub low_stock_threshold: Option<Value>,
 }
 
+fn deserialize_some<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ProductPayload {
     pub name: Option<String>,
@@ -157,6 +165,7 @@ pub struct ProductPayload {
     pub sell_by_weight: Option<Value>,
     pub low_stock_threshold: Option<Value>,
     pub units_per_box: Option<Value>,
+    #[serde(default, deserialize_with = "deserialize_some")]
     pub category_id: Option<Value>,
     pub sizes: Option<Vec<SizePayload>>,
 }
