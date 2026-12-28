@@ -549,7 +549,23 @@ pub fn decompress_zstd_to_file(zst_path: &Path, out_tar: &Path) -> Result<u64, S
     Ok(written)
 }
 
-/// Finds `xdelta3` in the installation directory (`bin/xdelta3.exe`) or system `PATH`.
+fn is_runnable_xdelta3(path: &Path) -> bool {
+    let mut cmd = Command::new(path);
+    cmd.arg("-V")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.status().is_ok_and(|s| s.success())
+}
+
+/// Finds a runnable `xdelta3` binary in the installation directory (`bin/xdelta3.exe`)
+/// or falls back to system `PATH` (skipping broken legacy shims).
 pub fn find_xdelta3(install_dir: &Path) -> Option<PathBuf> {
     let exe_name = if cfg!(target_os = "windows") {
         "xdelta3.exe"
@@ -561,7 +577,7 @@ pub fn find_xdelta3(install_dir: &Path) -> Option<PathBuf> {
         install_dir.join(exe_name),
     ];
     for c in candidates {
-        if c.is_file() {
+        if c.is_file() && is_runnable_xdelta3(&c) {
             return Some(c);
         }
     }
@@ -569,7 +585,7 @@ pub fn find_xdelta3(install_dir: &Path) -> Option<PathBuf> {
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
             let candidate = dir.join(exe_name);
-            if candidate.is_file() {
+            if candidate.is_file() && is_runnable_xdelta3(&candidate) {
                 return Some(candidate);
             }
         }

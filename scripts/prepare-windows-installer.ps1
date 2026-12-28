@@ -1,4 +1,4 @@
-param(
+﻿param(
   [Parameter(Mandatory = $true)]
   [string]$Version,
   [string]$CacheDir = "installer-cache",
@@ -146,26 +146,49 @@ New-Item -ItemType Directory -Force -Path `
 Copy-Item -Path "target\release\pos-desktop.exe" -Destination (Join-Path $stagingFull "pos-desktop.exe") -Force
 Copy-Item -Path "target\release\pos-cli.exe" -Destination (Join-Path $stagingFull "bin\pos-cli.exe") -Force
 
-# Bundle xdelta3.exe so existing desktop installations can apply verified Binary Delta updates locally & online.
-$xdeltaCmd = Get-Command "xdelta3" -ErrorAction SilentlyContinue
-$xdeltaPath = if ($xdeltaCmd) {
-  $xdeltaCmd.Source
-} elseif (Test-Path "C:\ProgramData\chocolatey\bin\xdelta3.exe") {
-  "C:\ProgramData\chocolatey\bin\xdelta3.exe"
-} elseif (Test-Path "C:\Program Files\xdelta3\xdelta3.exe") {
-  "C:\Program Files\xdelta3\xdelta3.exe"
-} else {
-  Write-Host "xdelta3 not found, installing via Chocolatey..."
+# Bundle the REAL standalone xdelta3.exe (never the Chocolatey shim under \chocolatey\bin\)
+# so existing desktop installations can apply verified Binary Delta updates locally & online.
+function Resolve-StandaloneXdelta3 {
+  $chocoLib = "C:\ProgramData\chocolatey\lib\xdelta3"
+  if (Test-Path $chocoLib) {
+    $candidates = Get-ChildItem -Path $chocoLib -Recurse -File -Filter "xdelta3*.exe" -ErrorAction SilentlyContinue |
+      Where-Object { $_.FullName -notmatch "\\chocolatey\\bin\\" -and $_.Length -gt 65536 } |
+      Sort-Object Length -Descending
+    if ($candidates -and $candidates.Count -gt 0) {
+      return $candidates[0].FullName
+    }
+  }
+  if ((Test-Path "C:\Program Files\xdelta3\xdelta3.exe") -and ((Get-Item "C:\Program Files\xdelta3\xdelta3.exe").Length -gt 65536)) {
+    return "C:\Program Files\xdelta3\xdelta3.exe"
+  }
+  $cmd = Get-Command "xdelta3" -ErrorAction SilentlyContinue
+  if ($cmd -and ($cmd.Source -notmatch "\\chocolatey\\bin\\") -and ((Get-Item $cmd.Source).Length -gt 65536)) {
+    return $cmd.Source
+  }
+  return $null
+}
+
+$xdeltaPath = Resolve-StandaloneXdelta3
+if (-not $xdeltaPath) {
+  Write-Host "Standalone xdelta3.exe not found, installing via Chocolatey..."
   choco install xdelta3 -y --no-progress | Out-Host
   if ($LASTEXITCODE -ne 0) { throw "Failed to install xdelta3" }
-  $found = Get-Command "xdelta3" -ErrorAction SilentlyContinue
-  if ($found) { $found.Source } elseif (Test-Path "C:\ProgramData\chocolatey\bin\xdelta3.exe") { "C:\ProgramData\chocolatey\bin\xdelta3.exe" } else { $null }
+  $xdeltaPath = Resolve-StandaloneXdelta3
 }
 if (-not $xdeltaPath -or -not (Test-Path $xdeltaPath)) {
-  throw "Could not locate xdelta3.exe to bundle into bin\xdelta3.exe"
+  throw "Could not locate standalone xdelta3.exe (refusing to bundle Chocolatey shim)!"
 }
-Copy-Item -Path $xdeltaPath -Destination (Join-Path $stagingFull "bin\xdelta3.exe") -Force
-Write-Host "Bundled xdelta3.exe from $xdeltaPath"
+$bundledXdelta = Join-Path $stagingFull "bin\xdelta3.exe"
+Copy-Item -Path $xdeltaPath -Destination $bundledXdelta -Force
+$bundledSize = (Get-Item $bundledXdelta).Length
+if ($bundledSize -le 65536) {
+  throw "Bundled bin\xdelta3.exe is suspiciously small ($bundledSize bytes) — refusing to package shim!"
+}
+& $bundledXdelta -V | Out-Host
+if ($LASTEXITCODE -ne 0) {
+  throw "Bundled bin\xdelta3.exe failed standalone '-V' check (exit code $LASTEXITCODE)!"
+}
+Write-Host "Bundled standalone xdelta3.exe from $xdeltaPath ($bundledSize bytes)"
 Copy-Item -Path "frontend\dist\*" -Destination (Join-Path $stagingFull "frontend") -Recurse -Force
 Copy-Item -Path "migrations\*.sql" -Destination (Join-Path $stagingFull "migrations") -Force
 Copy-Item -Path "README.md" -Destination (Join-Path $stagingFull "docs\README.md") -Force

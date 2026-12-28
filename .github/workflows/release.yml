@@ -268,6 +268,10 @@ jobs:
           $manifest = Get-Content (Join-Path $out "update-manifest.json") -Raw | ConvertFrom-Json
           $cli = Join-Path $out "pos-cli.exe"
 
+          Write-Host "0. Verifying bundled standalone bin\xdelta3.exe..."
+          & "installer-staging\bin\xdelta3.exe" -V
+          if ($LASTEXITCODE -ne 0) { throw "CRITICAL: Bundled bin\xdelta3.exe failed standalone -V check!" }
+
           Write-Host "1. Verifying deterministic tar parity between pos-cli.exe and pack-app-payload.mjs..."
           $packJson = & $cli verify-delta --install-dir="installer-staging" | ConvertFrom-Json
           if (-not $packJson.ok -or $packJson.sha256 -ne $manifest.app_payload.uncompressed_tar_sha256) {
