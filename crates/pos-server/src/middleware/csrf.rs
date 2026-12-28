@@ -117,7 +117,10 @@ mod tests {
         ] {
             let mut h = HeaderMap::new();
             h.insert(ORIGIN, allowed.parse().expect("header"));
-            assert!(is_trusted_tauri_desktop_origin(&h), "should trust {allowed}");
+            assert!(
+                is_trusted_tauri_desktop_origin(&h),
+                "should trust {allowed}"
+            );
         }
 
         let empty = HeaderMap::new();

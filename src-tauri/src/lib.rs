@@ -290,8 +290,7 @@ async fn shutdown_all_services(state: &DesktopState) {
 fn setup_system_tray(app: &AppHandle, state: DesktopState) -> tauri::Result<()> {
     let open_item = MenuItem::with_id(app, "tray_open", "فتح النظام", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let quit_item =
-        MenuItem::with_id(app, "tray_quit", "إغلاق النظام نهائياً", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "tray_quit", "إغلاق النظام نهائياً", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open_item, &separator, &quit_item])?;
 
     let mut builder = TrayIconBuilder::with_id("pos-desktop-tray")

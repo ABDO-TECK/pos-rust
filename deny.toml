@@ -14,6 +14,7 @@ unmaintained = "none"
 # sqlx-sqlite and is explicitly verified absent from the active compiled graph in CI.
 ignore = [
   { id = "RUSTSEC-2023-0071", reason = "rsa 0.9 is used exclusively for local QZ Tray signing (never PKCS#1 v1.5 decryption); waiting for stable rsa 0.10 release" },
+  { id = "RUSTSEC-2026-0724", reason = "zbus 5.19.1 (medium D-Bus DoS) is Linux-only via tauri-plugin-single-instance; POS Desktop ships exclusively for Windows x64 (Win32 mutex); waiting for upstream zbus 6.9+ adoption" },
 ]
 
 [sources]

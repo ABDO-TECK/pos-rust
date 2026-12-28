@@ -585,8 +585,16 @@ async fn security_tauri_desktop_header_auth_and_origin_isolation() {
         None,
     ] {
         let extra: Vec<(&str, &str)> = spoofed.into_iter().map(|o| ("origin", o)).collect();
-        let (st, _, csrf_bytes) =
-            send_request(&app, Method::GET, "/api/v1/csrf-cookie", None, None, &extra, None).await;
+        let (st, _, csrf_bytes) = send_request(
+            &app,
+            Method::GET,
+            "/api/v1/csrf-cookie",
+            None,
+            None,
+            &extra,
+            None,
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
         let csrf_json: Value = serde_json::from_slice(&csrf_bytes).expect("csrf json");
         assert!(csrf_json["data"].get("csrf_nonce").is_none());

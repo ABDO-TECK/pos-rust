@@ -456,7 +456,9 @@ async fn stress_tauri_desktop_header_auth_burst() {
                 .uri("/api/v1/login")
                 .header("origin", "http://tauri.localhost")
                 .header(CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({ "email": email, "password": pw }).to_string()))
+                .body(Body::from(
+                    json!({ "email": email, "password": pw }).to_string(),
+                ))
                 .expect("login req"),
         )
         .await
@@ -514,7 +516,9 @@ async fn stress_tauri_desktop_header_auth_burst() {
                     .header("x-xsrf-token", sig_c)
                     .header("x-xsrf-nonce", nonce_c)
                     .header(CONTENT_TYPE, "application/json")
-                    .body(Body::from(json!({ "name": format!("قسم {i}") }).to_string()))
+                    .body(Body::from(
+                        json!({ "name": format!("قسم {i}") }).to_string(),
+                    ))
                     .expect("req"),
             };
             app_c.oneshot(req).await.expect("res").status()

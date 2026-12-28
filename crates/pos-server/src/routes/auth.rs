@@ -115,7 +115,10 @@ pub async fn csrf_cookie(State(state): State<AppState>, headers: HeaderMap) -> R
             obj.insert("csrf_nonce".to_string(), json!(nonce));
         }
     }
-    let mut response = (StatusCode::OK, Json(ApiResponse::success("CSRF cookie set", data)))
+    let mut response = (
+        StatusCode::OK,
+        Json(ApiResponse::success("CSRF cookie set", data)),
+    )
         .into_response();
 
     append_cookie(
