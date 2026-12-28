@@ -23,6 +23,7 @@ use serde_json::json;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
@@ -70,6 +71,22 @@ pub struct RecoverPasswordPayload {
 pub struct FactoryResetPayload {
     #[serde(rename = "confirmationToken")]
     pub confirmation_token: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SaveBackupDialogResult {
+    pub saved: bool,
+    pub cancelled: bool,
+    pub path: Option<String>,
+    pub filename: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PickedBackupFile {
+    pub cancelled: bool,
+    pub path: Option<String>,
+    pub filename: Option<String>,
+    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -610,6 +627,122 @@ async fn create_local_backup(state: State<'_, DesktopState>) -> Result<String, S
 }
 
 #[tauri::command]
+async fn save_backup_dialog(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<SaveBackupDialogResult, String> {
+    let Some(pool) = state.pool.lock().await.clone() else {
+        return Err("قاعدة البيانات غير متصلة".to_string());
+    };
+    let default_name = format!("pos_backup_{}.sql", Utc::now().format("%Y-%m-%d"));
+    let dialog_app = app.clone();
+    let chosen = tokio::task::spawn_blocking(move || {
+        dialog_app
+            .dialog()
+            .file()
+            .set_title("حفظ نسخة احتياطية من قاعدة البيانات")
+            .add_filter("ملفات SQL", &["sql"])
+            .set_file_name(&default_name)
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|err| format!("تعذر فتح نافذة حفظ الملف: {err}"))?;
+
+    let Some(file_path) = chosen else {
+        return Ok(SaveBackupDialogResult {
+            saved: false,
+            cancelled: true,
+            path: None,
+            filename: None,
+        });
+    };
+
+    let mut target_path = file_path
+        .into_path()
+        .map_err(|err| format!("المسار المختار غير صالح: {err}"))?;
+    if target_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_none_or(|ext| !ext.eq_ignore_ascii_case("sql"))
+    {
+        let mut os_name = target_path.into_os_string();
+        os_name.push(".sql");
+        target_path = PathBuf::from(os_name);
+    }
+
+    let server_state = state.server_state.lock().await.clone();
+    let db_url = server_state.as_ref().and_then(|s| s.database_url.clone());
+    let (backup_name, bytes) =
+        create_backup_bytes(&pool, db_url.as_deref(), &state.paths.backups_dir).await?;
+    std::fs::write(&target_path, &bytes)
+        .map_err(|err| format!("تعذر حفظ الملف في المسار المحدد: {err}"))?;
+
+    let chosen_name = target_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or(backup_name);
+    if let Some(app_state) = server_state {
+        app_state.log_store.push(
+            "server",
+            "info",
+            &format!("تم حفظ نسخة احتياطية من قاعدة البيانات: {chosen_name}"),
+            json!({
+                "path": target_path.to_string_lossy().to_string(),
+                "size_bytes": bytes.len(),
+            }),
+        );
+    }
+
+    Ok(SaveBackupDialogResult {
+        saved: true,
+        cancelled: false,
+        path: Some(target_path.to_string_lossy().to_string()),
+        filename: Some(chosen_name),
+    })
+}
+
+#[tauri::command]
+async fn pick_backup_file(app: AppHandle) -> Result<PickedBackupFile, String> {
+    let dialog_app = app.clone();
+    let chosen = tokio::task::spawn_blocking(move || {
+        dialog_app
+            .dialog()
+            .file()
+            .set_title("اختيار ملف نسخة احتياطية SQL للاستعادة")
+            .add_filter("ملفات SQL", &["sql"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|err| format!("تعذر فتح نافذة اختيار الملف: {err}"))?;
+
+    let Some(file_path) = chosen else {
+        return Ok(PickedBackupFile {
+            cancelled: true,
+            path: None,
+            filename: None,
+            size_bytes: 0,
+        });
+    };
+
+    let path = file_path
+        .into_path()
+        .map_err(|err| format!("المسار المختار غير صالح: {err}"))?;
+    let meta = std::fs::metadata(&path)
+        .map_err(|_| "تعذر قراءة بيانات ملف النسخة الاحتياطية".to_string())?;
+    let filename = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    Ok(PickedBackupFile {
+        cancelled: false,
+        path: Some(path.to_string_lossy().to_string()),
+        filename: Some(filename),
+        size_bytes: meta.len(),
+    })
+}
+
+#[tauri::command]
 async fn list_local_backups(
     state: State<'_, DesktopState>,
 ) -> Result<Vec<BackupSnapshotInfo>, String> {
@@ -624,19 +757,38 @@ async fn restore_backup_from_path(
     let Some(pool) = state.pool.lock().await.clone() else {
         return Err("قاعدة البيانات غير متصلة".to_string());
     };
-    let db_url = state
-        .server_state
-        .lock()
-        .await
-        .as_ref()
-        .and_then(|s| s.database_url.clone());
-    restore_backup_file(
-        pool,
-        db_url,
-        state.paths.backups_dir.clone(),
-        PathBuf::from(path),
-    )
-    .await
+    let server_state = state.server_state.lock().await.clone();
+    let db_url = server_state.as_ref().and_then(|s| s.database_url.clone());
+    let source = PathBuf::from(&path);
+    let source_name = source
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.clone());
+
+    match restore_backup_file(pool, db_url, state.paths.backups_dir.clone(), source).await {
+        Ok(safety_name) => {
+            if let Some(app_state) = server_state {
+                app_state.log_store.push(
+                    "server",
+                    "info",
+                    &format!("تمت استعادة قاعدة البيانات بنجاح من الملف: {source_name}"),
+                    json!({ "source": source_name, "safety_backup": safety_name }),
+                );
+            }
+            Ok(safety_name)
+        }
+        Err(err) => {
+            if let Some(app_state) = server_state {
+                app_state.log_store.push(
+                    "server",
+                    "error",
+                    &format!("فشل استعادة قاعدة البيانات من الملف: {source_name}"),
+                    json!({ "source": source_name, "error": err }),
+                );
+            }
+            Err(err)
+        }
+    }
 }
 
 #[tauri::command]
@@ -678,6 +830,7 @@ pub fn run() {
     let desktop_state = DesktopState::new(paths);
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             show_and_focus_main(app);
         }))
@@ -733,6 +886,8 @@ pub fn run() {
             acknowledge_initial_admin,
             recover_password,
             create_local_backup,
+            save_backup_dialog,
+            pick_backup_file,
             list_local_backups,
             restore_backup_from_path,
             factory_reset,

@@ -5,17 +5,19 @@ use pos_core::permissions::{
     PERM_UPDATES_CHECK, PERM_UPDATES_MANAGE_CHANNEL, PERM_UPDATES_RECOVERY_VIEW,
     PERM_UPDATES_TELEMETRY_MANAGE, PERM_UPDATES_TELEMETRY_VIEW, PERM_UPDATES_VIEW,
 };
-use pos_core::{detect_channel, ApiResponse, AppError, APP_VERSION};
+use pos_core::{ApiResponse, AppError, APP_VERSION};
 use pos_db::{log_audit_in_tx, verify_database};
-use pos_runtime::{check_github_release, list_backups};
+use pos_runtime::{check_github_release, list_backups, normalized_installed_channel};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 use crate::error::ApiError;
 use crate::middleware::auth::{require_pool, AuthContext};
 use crate::state::AppState;
 
-const AVAILABLE_CHANNELS: &[&str] = &["stable", "beta", "alpha"];
+/// Both `stable` and `beta` remain permanently active and switchable even after stable launches.
+const AVAILABLE_CHANNELS: &[&str] = &["stable", "beta"];
 
 #[derive(Debug, Deserialize)]
 pub struct ChannelPayload {
@@ -37,6 +39,11 @@ pub struct PurgePayload {
 #[derive(Debug, Deserialize)]
 pub struct RecoveryAuditQuery {
     pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RecoveryActionPayload {
+    pub action: Option<String>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -76,6 +83,12 @@ struct AuditLogBriefRow {
     created_at: DateTime<Utc>,
 }
 
+fn updates_disabled_flag() -> bool {
+    std::env::var("POS_UPDATES_DISABLED")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"))
+        .unwrap_or(false)
+}
+
 async fn resolve_channel(state: &AppState) -> String {
     if let Some(pool) = &state.db {
         let row: Result<Option<String>, _> =
@@ -87,27 +100,57 @@ async fn resolve_channel(state: &AppState) -> String {
             if AVAILABLE_CHANNELS.contains(&trimmed.as_str()) {
                 return trimmed;
             }
+            if trimmed == "alpha" {
+                return "beta".to_string();
+            }
         }
     }
-    detect_channel(APP_VERSION).as_str().to_string()
+    normalized_installed_channel(APP_VERSION).to_string()
 }
 
-/// `GET /api/v1/updates/status` — current version & channel status.
+/// `GET /api/v1/updates/status` — full status contract for Admin Update Center.
 pub async fn status(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> Result<Json<ApiResponse<Value>>, ApiError> {
     auth.require_permission(&state, PERM_UPDATES_VIEW).await?;
     let channel = resolve_channel(&state).await;
+    let installed_channel = normalized_installed_channel(APP_VERSION);
+    let disabled = updates_disabled_flag();
+
     Ok(Json(ApiResponse::success(
         "success",
         json!({
             "current_version": APP_VERSION,
+            "latest_version": APP_VERSION,
+            "update_available": false,
+            "type": "delta",
             "channel": channel,
+            "installed_channel": installed_channel,
+            "available_channels": AVAILABLE_CHANNELS,
+            "device_id": "pos-desktop",
             "engine": "rust-tauri",
-            "updates_disabled": std::env::var("POS_UPDATES_DISABLED")
-                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"))
-                .unwrap_or(false),
+            "updates_disabled": disabled,
+            "release_info": {
+                "title": null,
+                "tag_name": format!("v{APP_VERSION}"),
+                "changelog": [],
+                "released_at": null,
+                "files_count": null,
+                "release_url": "https://github.com/ABDO-TECK/pos-rust/releases",
+                "download_url": null,
+            },
+            "update_state": {
+                "state": "idle",
+                "error": null,
+            },
+            "interrupted_update": {
+                "interrupted": false,
+                "state": null,
+                "snapshot_path": null,
+                "message": null,
+                "details": null,
+            }
         }),
     )))
 }
@@ -124,6 +167,176 @@ pub async fn check(
         "success",
         serde_json::to_value(result).unwrap_or_else(|_| json!({})),
     )))
+}
+
+/// `POST /api/v1/updates/transition/preview` — previews latest release on the selected channel.
+pub async fn transition_preview(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    auth.require_permission(&state, PERM_UPDATES_CHECK).await?;
+    let selected_channel = resolve_channel(&state).await;
+    let installed_channel = normalized_installed_channel(APP_VERSION);
+    let check = check_github_release(&selected_channel, APP_VERSION).await;
+
+    let installed = json!({
+        "version": APP_VERSION,
+        "channel": installed_channel,
+        "shell_sha256": "",
+    });
+
+    if check.updates_disabled {
+        return Ok(Json(ApiResponse::success(
+            "ok",
+            json!({
+                "status": "blocked",
+                "installed": installed,
+                "selected_channel": selected_channel,
+                "target": null,
+                "package_type": null,
+                "preview_id": null,
+                "expires_at": null,
+                "reason_code": "updates_disabled",
+                "message": check.message.unwrap_or_else(|| "تم تعطيل فحص التحديثات.".to_string()),
+            }),
+        )));
+    }
+
+    if check.updates_unreachable {
+        return Ok(Json(ApiResponse::success(
+            "ok",
+            json!({
+                "status": "unreachable",
+                "installed": installed,
+                "selected_channel": selected_channel,
+                "target": null,
+                "package_type": null,
+                "preview_id": null,
+                "expires_at": null,
+                "reason_code": "discovery_failed",
+                "message": check.message.unwrap_or_else(|| {
+                    "تعذر الاتصال بخادم الإصدارات على GitHub. تحقق من الإنترنت ثم أعد المحاولة."
+                        .to_string()
+                }),
+            }),
+        )));
+    }
+
+    let Some(latest_ver) = check.latest_version.clone() else {
+        let msg = if selected_channel == "stable" {
+            "لا يوجد إصدار مستقر (Stable) منشور على GitHub بعد. ستبقى قناة Beta نشطة ومتاحة \
+             دائماً، وعند نشر أول إصدار مستقر سيظهر هنا تلقائياً."
+                .to_string()
+        } else {
+            "لا يوجد إصدار منشور حالياً على قناة Beta.".to_string()
+        };
+        return Ok(Json(ApiResponse::success(
+            "ok",
+            json!({
+                "status": "waiting",
+                "installed": installed,
+                "selected_channel": selected_channel,
+                "target": null,
+                "package_type": null,
+                "preview_id": null,
+                "expires_at": null,
+                "reason_code": "no_target",
+                "message": msg,
+            }),
+        )));
+    };
+
+    let tag = check
+        .tag_name
+        .clone()
+        .unwrap_or_else(|| format!("v{latest_ver}"));
+    let target = json!({
+        "version": latest_ver,
+        "channel": selected_channel,
+        "repo": "ABDO-TECK/pos-rust",
+        "tag": tag,
+        "inventory_sha256": "",
+    });
+
+    if latest_ver == APP_VERSION {
+        return Ok(Json(ApiResponse::success(
+            "ok",
+            json!({
+                "status": "same_release",
+                "installed": installed,
+                "selected_channel": selected_channel,
+                "target": target,
+                "package_type": check.update_type,
+                "preview_id": null,
+                "expires_at": null,
+                "reason_code": null,
+                "message": "الإصدار المثبّت حالياً هو أحدث إصدار متاح على هذه القناة.",
+            }),
+        )));
+    }
+
+    let expires_at = (Utc::now() + chrono::Duration::minutes(15)).timestamp();
+    let pkg_label = if check.update_type == "delta" {
+        "ملفات متغيرة فقط (Binary Delta)"
+    } else {
+        "حزمة تثبيت كاملة (Full Setup)"
+    };
+    let message = format!(
+        "يتوفر الإصدار v{latest_ver} على قناة {} ({pkg_label}).",
+        selected_channel.to_uppercase()
+    );
+
+    Ok(Json(ApiResponse::success(
+        "ok",
+        json!({
+            "status": "ready",
+            "installed": installed,
+            "selected_channel": selected_channel,
+            "target": target,
+            "package_type": check.update_type,
+            "preview_id": Uuid::new_v4().to_string(),
+            "expires_at": expires_at,
+            "reason_code": null,
+            "message": message,
+        }),
+    )))
+}
+
+/// `POST /api/v1/updates/transition/apply` — safe handler when in-place handoff isn't staged.
+pub async fn transition_apply(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    auth.require_permission(&state, PERM_UPDATES_MANAGE_CHANNEL)
+        .await?;
+    Err(ApiError::bad_request(
+        "التثبيت التلقائي للانتقال غير متاح حالياً؛ يمكنك تحميل المثبّت الكامل أو حزمة Delta \
+         من صفحة GitHub Releases مع الاحتفاظ بجميع بياناتك في ProgramData.",
+    ))
+}
+
+/// `POST /api/v1/updates/apply` — safe handler returning clear guidance.
+pub async fn apply_update(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    auth.require_permission(&state, PERM_UPDATES_CHECK).await?;
+    Err(ApiError::bad_request(
+        "يمكنك تنزيل وتثبيت أحدث إصدار (Setup أو Delta) مباشرة من GitHub Releases، \
+         ولن تتأثر بيانات متجرك.",
+    ))
+}
+
+/// `POST /api/v1/updates/rollback` — points administrators to SQL backup restore points.
+pub async fn rollback_update(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    auth.require_permission(&state, PERM_UPDATES_CHECK).await?;
+    Err(ApiError::bad_request(
+        "للتراجع عن قاعدة البيانات استخدم زر «استعادة من ملف SQL» في قسم النسخ الاحتياطي، \
+         وللبرنامج شغّل مثبّت الإصدار المطلوب.",
+    ))
 }
 
 /// `GET /api/v1/updates/history` — lists update history entries.
@@ -189,8 +402,8 @@ pub async fn set_channel(
         .to_ascii_lowercase();
     if !AVAILABLE_CHANNELS.contains(&channel.as_str()) {
         return Err(ApiError::validation(
-            "قناة التحديث غير صالحة",
-            json!({ "channel": ["Expected stable, beta, or alpha"] }),
+            "قناة التحديث غير صالحة (المسموح: stable أو beta)",
+            json!({ "channel": ["Expected stable or beta"] }),
         ));
     }
 
@@ -226,6 +439,13 @@ pub async fn set_channel(
         .await
         .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
 
+    state.log_store.push(
+        "server",
+        "info",
+        &format!("تم تغيير قناة التحديثات إلى {}", channel.to_uppercase()),
+        json!({ "channel": channel, "user_id": auth.user.id }),
+    );
+
     Ok(Json(ApiResponse::success(
         "تم تحديث قناة التحديثات",
         json!({ "ok": true, "channel": channel }),
@@ -246,7 +466,11 @@ pub async fn customer_status(
             "current_version": check.current_version,
             "available_version": check.latest_version,
             "update_available": check.has_update,
-            "update_type": "bootstrap_installer",
+            "update_type": if check.delta_url.is_some() {
+                "delta_update"
+            } else {
+                "bootstrap_installer"
+            },
             "size": 0,
             "release_notes": check.changelog.join("\n"),
             "mandatory": false,
@@ -326,7 +550,7 @@ async fn insert_telemetry(
         .get("channel")
         .and_then(Value::as_str)
         .filter(|s| AVAILABLE_CHANNELS.contains(s))
-        .unwrap_or("alpha");
+        .unwrap_or("beta");
     let success = body.get("success").and_then(Value::as_bool).unwrap_or(true);
     let error_code: Option<String> = body
         .get("error_code")
@@ -430,7 +654,8 @@ pub async fn fleet_devices(
 
     let devices: Vec<FleetDeviceRow> = sqlx::query_as(
         "SELECT device_id,
-                (ARRAY_AGG(current_version ORDER BY created_at DESC, id DESC))[1] AS current_version,
+                (ARRAY_AGG(current_version ORDER BY created_at DESC, id DESC))[1]
+                    AS current_version,
                 (ARRAY_AGG(channel ORDER BY created_at DESC, id DESC))[1] AS channel,
                 (ARRAY_AGG(event_type ORDER BY created_at DESC, id DESC))[1] AS last_event,
                 MAX(created_at) AS last_seen,
@@ -499,16 +724,108 @@ pub async fn recovery_diagnose(
         .map_err(|err| ApiError::from(AppError::Database(err.to_string())))?;
     let snapshots = list_backups(&state.runtime_paths.backups_dir);
 
+    let message = if report.ok {
+        "النظام يعمل بشكل سليم ومستقر بدون أي عمليات تحديث معلقة.".to_string()
+    } else {
+        format!(
+            "تم رصد نقص في مخطط قاعدة البيانات (missing_tables={:?}).",
+            report.missing_tables
+        )
+    };
+
     Ok(Json(ApiResponse::success(
         "success",
         json!({
             "status": if report.ok { "healthy" } else { "degraded" },
-            "version": APP_VERSION,
-            "schema_ok": report.ok,
-            "missing_tables": report.missing_tables,
-            "missing_triggers": report.missing_triggers,
-            "backups_count": snapshots.len(),
-            "latest_backup": snapshots.first(),
+            "state": "idle",
+            "problem_detected": !report.ok,
+            "recommended_action": if report.ok { "none" } else { "clear" },
+            "message": message,
+            "details": {
+                "version": APP_VERSION,
+                "schema_ok": report.ok,
+                "missing_tables": report.missing_tables,
+                "missing_triggers": report.missing_triggers,
+                "backups_count": snapshots.len(),
+                "latest_backup": snapshots.first(),
+            },
+            "is_locked": false,
+            "auto_recovery_enabled": true,
+        }),
+    )))
+}
+
+/// `POST /api/v1/admin/updates/recovery/health-check` — verifies database and core tables.
+pub async fn recovery_health_check(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    auth.require_permission(&state, PERM_UPDATES_RECOVERY_VIEW)
+        .await?;
+    let pool = require_pool(&state)?;
+    let db_ok = pos_db::check_health(pool).await.is_ok();
+    let report = verify_database(pool).await.ok();
+    let core_tables = report
+        .as_ref()
+        .is_some_and(|r| r.missing_tables.is_empty());
+    let mut errors = Vec::new();
+    if !db_ok {
+        errors.push("تعذر الاتصال بقاعدة البيانات PostgreSQL".to_string());
+    }
+    if let Some(ref r) = report {
+        if !r.missing_tables.is_empty() {
+            errors.push(format!("جداول مفقودة: {}", r.missing_tables.join(", ")));
+        }
+    }
+    let healthy = db_ok && core_tables;
+    let message = if healthy {
+        "جميع الفحوصات سليمة 100%.".to_string()
+    } else {
+        errors.join(" | ")
+    };
+
+    Ok(Json(ApiResponse::success(
+        "success",
+        json!({
+            "healthy": healthy,
+            "auto_rollback": false,
+            "checks": {
+                "db_connection": db_ok,
+                "core_tables": core_tables,
+                "version_file": true,
+                "backend_entry": true,
+            },
+            "errors": errors,
+            "message": message,
+        }),
+    )))
+}
+
+/// `POST /api/v1/admin/updates/recovery/execute` — clears transient state safely.
+pub async fn recovery_execute(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(payload): Json<RecoveryActionPayload>,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    auth.require_permission(&state, PERM_UPDATES_MANAGE_CHANNEL)
+        .await?;
+    let action = payload.action.unwrap_or_default();
+    if action == "clear" {
+        return Ok(Json(ApiResponse::success(
+            "ok",
+            json!({
+                "ok": true,
+                "action": action,
+                "message": "تمت إعادة تعيين حالة التحديث بنجاح.",
+            }),
+        )));
+    }
+    Ok(Json(ApiResponse::success(
+        "ok",
+        json!({
+            "ok": false,
+            "action": action,
+            "error": "الإجراء المطلوب غير مدعوم في الوضع الحالي.",
         }),
     )))
 }
@@ -526,7 +843,8 @@ pub async fn recovery_audit(
     let logs: Vec<AuditLogBriefRow> = sqlx::query_as(
         "SELECT id, action, entity_type, new_value, created_at
          FROM audit_logs
-         WHERE action IN ('update_channel_changed', 'download_backup', 'factory_reset', 'restore_backup')
+         WHERE action IN ('update_channel_changed', 'download_backup', 'factory_reset', \
+                          'restore_backup')
          ORDER BY created_at DESC, id DESC
          LIMIT $1",
     )

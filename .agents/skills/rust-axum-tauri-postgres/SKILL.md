@@ -32,6 +32,10 @@ Synthesizes `mindrally/skills` (`tauri-development`), `supabase/agent-skills` (`
 4. **Tauri 2 IPC Security:**
    - Validate every IPC payload in Rust as untrusted input.
    - Keep `src-tauri/tauri.conf.json` CSP tight; avoid wildcard permissions.
-5. **Verification Gate:**
+5. **Zero-Regression & Sibling Audit (Constitution Law 8):**
+   - Never break existing API contracts, auth/CSRF flows, or backup/restore compatibility when fixing or adding features.
+   - When fixing a deserialization/validation/contract bug in one handler, audit all sibling route handlers (`products`, `categories`, `customers`, `suppliers`, `purchases`, `sales`, `expenses`, `inventory`, `users`, `branches`, `settings`, `loyalty`) in the same Issue.
+   - Accept flexible JSON types (`Option<Value>` with shared parsers) when frontend forms may submit numeric IDs/flags as strings or `0`/`1`.
+6. **Verification Gate:**
    - Remember `rustc`/`cargo`/`psql` run on **GitHub Actions** (not assumed local).
    - Always keep code compliant with `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`.

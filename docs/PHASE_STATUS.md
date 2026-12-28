@@ -1,17 +1,28 @@
 # حالة تقدم مراحل التحول (Phase Status)
 
 - **المستودع العام على GitHub:** https://github.com/ABDO-TECK/pos-rust
-- **الإصدار المنشور حالياً:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-beta.3
+- **الإصدار المنشور حالياً:** https://github.com/ABDO-TECK/pos-rust/releases/tag/v0.1.0-beta.4
 - **المسار المحلي:** `c:\xampp\htdocs\pos-rust`
 - **القناة الحالية:** `beta`
-- **الإصدار الحالي:** `0.1.0-beta.3`
-- **المرحلة المكتملة:** المرحلة 9 — مسار **Beta** (`v0.1.0-beta.3`: إصلاح مصادقة وCSRF عبر نطاق Tauri، إعادة بناء شاشة تغيير كلمة المرور الإلزامي، استعادة System Tray وSingle Instance، الإغلاق والتنظيف الجراحي للخدمات، وBinary Delta + Full Setup)
+- **الإصدار الحالي:** `0.1.0-beta.4`
+- **المرحلة المكتملة:** المرحلة 9 — مسار **Beta** (`v0.1.0-beta.4`: نوافذ حفظ/فتح أصلية للنسخ الاحتياطي، استعادة نسخ MySQL القديمة مع ترقية `$2y$` إلى Argon2id، إصلاح خطأ `20260101000001`، قنوات `stable`/`beta` نشطة دائماً مع معاينة الانتقال، سجل الأخطاء والأحداث الحي، إصلاح إضافة المنتجات والتدقيق الشامل للعمليات CRUD، وإضافة المادة 8 للدستور الهندسي)
 
 ---
 
 ## سجل المراحل
 
-### المرحلة 9 (تحديث `v0.1.0-beta.3` — الحالية)
+### المرحلة 9 (تحديث `v0.1.0-beta.4` — الحالية)
+- **المشكلة (Issue #4):** غياب نوافذ الحفظ والاختيار الأصلية للنسخ الاحتياطي والاستعادة، خطأ `syntax error at or near "20260101000001"` عند الاستعادة، ظهور `RETIRED` وتعذر معاينة انتقال القناة في مركز التحديثات، فراغ سجل الأخطاء والأحداث، فشل إضافة منتج جديد، الحاجة لتدقيق جميع عمليات CRUD، الحاجة لإضافة قانون عدم الكسر للدستور، ودعم استعادة ملفات SQL من النظام القديم MySQL (`pos_backup_2026-08-04 (1).sql`).
+- **ما تم تنفيذه:**
+  - **قانون عدم الكسر (المادة 8):** تحديث `AGENTS.md` و`docs/ENGINEERING_CONSTITUTION.md` وثلاث مهارات داخل `.agents/skills/` بإلزامية اختبارات الانحدار والتدقيق الأفقي للأشقاء.
+  - **نوافذ Windows الأصلية (Save/Open Dialogs):** إضافة `tauri-plugin-dialog = "2"` وأوامر `save_backup_dialog` و`pick_backup_file` وربط `BackupSection.tsx` بها مع بقاء بديل المتصفح للويب.
+  - **محرك النسخ الاحتياطي والاستعادة الشامل + مستورد MySQL القديم:** تحويل `create_backup_bytes` للتصدير SQL النقي المعاملاتي (`export_sql_backup`) بدلاً من `COPY ... FROM stdin;`، إضافة تشغيل `psql` بمهلة محدودة و`Stdio::null()` كبديل لنسخ `pg_dump` الخام، بناء `crates/pos-db/src/legacy_mysql_restore.rs` لاستيراد جداول النسخ القديمة بأمان مع تحويل الأنواع والـ JSON والتواريخ والـ FKs والـ sequences، وإضافة دعم التحقق من كلمات مرور PHP bcrypt (`$2y$`) مع الترقية التلقائية إلى Argon2id عند الدخول.
+  - **مركز إدارة التحديثات (Admin Update Center):** إبقاء قناتي `stable` و`beta` نشطتين دائماً (إزالة `RETIRED`، إضافة `POST /api/v1/updates/transition/preview` و`transition/apply` و`apply` و`rollback` و`recovery/health-check` و`recovery/execute`).
+  - **سجل الأخطاء والأحداث (`LogViewer`):** إضافة `error_log_middleware` لتسجيل أحداث بدء الخادم وأخطاء 4xx/5xx الحقيقية في `LogStore`، مواءمة حقل `created_at`، تمرير `Authorization: Bearer` في `clientLogger.ts`، وضبط عرض الجدول لمنع القص.
+  - **إصلاح إضافة المنتجات والتدقيق الشامل للعمليات CRUD:** إضافة محللات JSON مرنة (`parse_opt_i64`, `parse_opt_i32`, `parse_opt_bool`) في `products`, `expenses` (شامل صيغة `datetime-local`), `users`, `branches`, `inventory` (`set|add|subtract`), `sales`, `purchases`, و`loyalty`، ودعم مسح الفئة (`category_id: null`).
+  - **الاختبارات:** توسيع `e2e_beta.rs` و`security_baseline.rs` و`stress_baseline.rs` لتغطية استعادة MySQL القديمة وترقية bcrypt وCRUD النصي ومركز التحديثات وسجل الأخطاء والأمان والتزامن.
+
+### المرحلة 9 (تحديث `v0.1.0-beta.3`)
 - **المشكلة (Issue #3):** إعادة توجيه مستمرة لصفحة الدخول، خطأ `"رمز الحماية CSRF مفقود"`، تعطّل/رعشة شاشة تغيير كلمة المرور الإلزامي، غياب System Tray، وعدم تنظيف الخدمات بالكامل عند الإغلاق أو إزالة التثبيت.
 - **ما تم تنفيذه:**
   - **مصادقة وCSRF لسطح المكتب Tauri:** تفعيل `X-XSRF-NONCE` + `X-XSRF-TOKEN` و`Authorization: Bearer` و`X-POS-REFRESH-TOKEN` **حصرياً** للأصل الموثوق `tauri.localhost` (مع بقاء المتصفحات/LAN محصورة بـ `HttpOnly` Cookies)، وحفظ التوكنات في ذاكرة عملية Rust فقط (`DesktopState`).

@@ -15,7 +15,7 @@ Synthesizes `obra/superpowers` **verification-before-completion** discipline wit
 
 1. **Before Any Edit — Open GitHub Issue**
    - Use `gh.cmd issue create -R ABDO-TECK/pos-rust ...` (always in a **separate** command from `git`).
-   - Include: scope, affected crates/pages, security impact + `security_*.rs` plan, stress test + `stress_*.rs` plan, and acceptance criteria checklist.
+   - Include: scope, affected crates/pages, security impact + `security_*.rs` plan, stress test + `stress_*.rs` plan, zero-regression / sibling-audit plan (Law 8), and acceptance criteria checklist.
    - Reference the issue in commits using `Refs #<num>`.
 
 2. **Version & Channel Discipline**

@@ -18,8 +18,8 @@ pub use postgres::{ManagedPostgres, PgBinaries};
 pub use qz_signing::{normalize_qz_digest, QzSigner};
 pub use tls::LanTlsMaterial;
 pub use updater::{
-    check_github_release, compare_versions, is_newer_version, parse_semver, verify_sha256_hex,
-    version_matches_channel, UpdateCheckSummary,
+    check_github_release, compare_versions, is_newer_version, normalized_installed_channel,
+    parse_semver, verify_sha256_hex, version_matches_channel, UpdateCheckSummary,
 };
 
 /// Determines whether the desktop app runs its own bundled PostgreSQL runtime

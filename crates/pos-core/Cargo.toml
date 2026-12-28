@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 argon2.workspace = true
+bcrypt.workspace = true
 hex.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true

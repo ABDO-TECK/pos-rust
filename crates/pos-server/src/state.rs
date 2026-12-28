@@ -3,6 +3,7 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use pos_core::{detect_channel, APP_VERSION};
 use pos_db::{generate_random_hex, PgPool};
 use pos_runtime::{QzSigner, RuntimePaths};
 use serde::Serialize;
@@ -105,7 +106,7 @@ pub struct StoredLogEntry {
     pub level: String,
     pub message: String,
     pub context: Value,
-    pub timestamp: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Default)]
@@ -130,7 +131,7 @@ impl LogStore {
                 level: level.to_string(),
                 message: message.to_string(),
                 context,
-                timestamp: Utc::now(),
+                created_at: Utc::now(),
             };
             guard.entries.push_back(entry);
             while guard.entries.len() > LOG_STORE_CAPACITY {
@@ -225,9 +226,21 @@ impl AppState {
     }
 
     pub fn with_db(db: PgPool, config: ServerConfig) -> Self {
+        let log_store = LogStore::default();
+        log_store.push(
+            "server",
+            "info",
+            "تم تشغيل خادم النظام المحلي وقاعدة البيانات PostgreSQL بنجاح",
+            serde_json::json!({
+                "version": APP_VERSION,
+                "channel": detect_channel(APP_VERSION).as_str(),
+                "database": "postgresql",
+            }),
+        );
         Self {
             db: Some(db),
             config: Arc::new(config),
+            log_store,
             ..Self::default()
         }
     }
@@ -239,12 +252,23 @@ impl AppState {
         database_url: Option<String>,
         qz_signer: Option<Arc<QzSigner>>,
     ) -> Self {
+        let log_store = LogStore::default();
+        log_store.push(
+            "server",
+            "info",
+            "تم تشغيل خادم النظام المحلي وقاعدة البيانات PostgreSQL بنجاح",
+            serde_json::json!({
+                "version": APP_VERSION,
+                "channel": detect_channel(APP_VERSION).as_str(),
+                "database": "postgresql",
+            }),
+        );
         Self {
             db: Some(db),
             config: Arc::new(config),
             rate_limiter: Arc::new(RateLimiter::new()),
             perm_cache: Arc::new(PermissionCache::default()),
-            log_store: LogStore::default(),
+            log_store,
             runtime_paths,
             database_url,
             qz_signer,

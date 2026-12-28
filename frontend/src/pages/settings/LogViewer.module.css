@@ -36,14 +36,14 @@
 .summaryCard small { color: var(--text-muted); font-size: 0.72rem; white-space: nowrap; }
 
 .tableWrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 0.7rem; background: var(--surface); }
-.table { width: 100%; min-width: 760px; border-collapse: collapse; }
+.table { width: 100%; min-width: 580px; border-collapse: collapse; }
 .table th { padding: 0.75rem 0.8rem; text-align: start; color: var(--text-muted); background: color-mix(in srgb, var(--border) 22%, transparent); font-size: 0.75rem; font-weight: 700; white-space: nowrap; }
 .table td { padding: 0.72rem 0.8rem; border-top: 1px solid var(--border); color: var(--text); font-size: 0.8rem; vertical-align: middle; }
 .clickable { cursor: pointer; transition: background-color 0.15s ease; }
 .clickable:hover, .clickable:focus-visible { outline: none; background: color-mix(in srgb, var(--primary) 8%, transparent); }
 .time { direction: ltr; text-align: right; color: var(--text-muted) !important; white-space: nowrap; font-size: 0.74rem !important; }
-.message { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.contextPreview { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted) !important; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.72rem !important; direction: ltr; text-align: left; }
+.message { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.contextPreview { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted) !important; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.72rem !important; direction: ltr; text-align: left; }
 .empty { padding: 2.5rem 1rem !important; text-align: center; color: var(--text-muted) !important; }
 .levelBadge, .sourceBadge { display: inline-flex; align-items: center; gap: 0.3rem; width: max-content; padding: 0.25rem 0.48rem; border-radius: 999px; font-size: 0.7rem; font-weight: 700; white-space: nowrap; }
 .levelDanger { color: #f87171; background: color-mix(in srgb, #ef4444 16%, transparent); }

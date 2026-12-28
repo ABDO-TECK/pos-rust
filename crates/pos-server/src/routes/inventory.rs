@@ -25,6 +25,8 @@ pub struct LowStockQuery {
 
 #[derive(Debug, Deserialize)]
 pub struct AdjustInventoryPayload {
+    #[serde(rename = "type")]
+    pub adjust_type: Option<String>,
     pub quantity: Option<Value>,
 }
 
@@ -204,7 +206,20 @@ pub async fn adjust(
 ) -> Result<Json<ApiResponse<ProductRecord>>, ApiError> {
     auth.require_permission(&state, PERM_INVENTORY_ADJUST)
         .await?;
-    let new_qty = parse_quantity(payload.quantity.as_ref())?;
+    let amount = parse_quantity(payload.quantity.as_ref())?;
+    let adjust_type = payload
+        .adjust_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("set")
+        .to_ascii_lowercase();
+    if !matches!(adjust_type.as_str(), "set" | "add" | "subtract") {
+        return Err(ApiError::validation(
+            "نوع التعديل غير صالح (set, add, subtract)",
+            json!({ "type": ["Expected set, add, or subtract"] }),
+        ));
+    }
     let pool = require_pool(&state)?;
 
     let mut tx = pool
@@ -228,6 +243,17 @@ pub async fn adjust(
         return Err(ApiError::not_found("المنتج غير موجود"));
     };
 
+    let new_qty = match adjust_type.as_str() {
+        "add" => old_qty + amount,
+        "subtract" => {
+            let next = old_qty - amount;
+            if next < Decimal::ZERO {
+                return Err(ApiError::bad_request("الكمية الناتجة لا يمكن أن تكون سالبة"));
+            }
+            next
+        }
+        _ => amount,
+    };
     let delta = new_qty - old_qty;
 
     sqlx::query("UPDATE products SET quantity = $1 WHERE id = $2 AND branch_id = $3")

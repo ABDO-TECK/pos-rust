@@ -22,11 +22,18 @@ export interface HealthData {
   db_connected: boolean;
 }
 
-interface BackupSnapshotInfo {
-  filename: string;
-  path: string;
+interface SaveBackupDialogResult {
+  saved: boolean;
+  cancelled: boolean;
+  path: string | null;
+  filename: string | null;
+}
+
+interface PickedBackupFile {
+  cancelled: boolean;
+  path: string | null;
+  filename: string | null;
   size_bytes: number;
-  created_at: string;
 }
 
 interface ApiEnvelope<TData> {
@@ -60,7 +67,7 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
   }
   return {
     api_base_url: '',
-    version: '0.1.0-beta.3',
+    version: '0.1.0-beta.4',
     channel: 'beta',
     runtime_mode: 'web',
   };
@@ -149,17 +156,35 @@ export async function initRuntimeBridge(): Promise<RuntimeInfo> {
         getQZCert: async () => invoke<string | null>('get_qz_cert'),
         signQZMessage: async (data: string) => invoke<string | null>('sign_qz_message', { toSign: data }),
         backup: {
+          save: async () => {
+            try {
+              return await invoke<SaveBackupDialogResult>('save_backup_dialog');
+            } catch (err) {
+              return { saved: false, cancelled: false, error: String(err) };
+            }
+          },
+          pickFile: async () => {
+            try {
+              return await invoke<PickedBackupFile>('pick_backup_file');
+            } catch (err) {
+              return { cancelled: true, error: String(err) };
+            }
+          },
+          restoreFromPath: async (path: string) => {
+            try {
+              const safetyBackup = await invoke<string>('restore_backup_from_path', { path });
+              return { success: true, safetyBackup };
+            } catch (err) {
+              return { success: false, error: String(err) };
+            }
+          },
           restore: async () => {
             try {
-              const backups = await invoke<BackupSnapshotInfo[]>('list_local_backups');
-              if (backups.length === 0) {
-                return {
-                  success: false,
-                  error: 'لا توجد نسخ احتياطية محفوظة في مجلد البيانات بعد.',
-                };
+              const picked = await invoke<PickedBackupFile>('pick_backup_file');
+              if (picked.cancelled || !picked.path) {
+                return { success: false, cancelled: true };
               }
-              const latest = backups[0];
-              await invoke<string>('restore_backup_from_path', { path: latest.path });
+              await invoke<string>('restore_backup_from_path', { path: picked.path });
               return { success: true };
             } catch (err) {
               return { success: false, error: String(err) };

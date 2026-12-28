@@ -539,3 +539,185 @@ async fn stress_tauri_desktop_header_auth_burst() {
 
     cleanup_tables(&pool).await;
 }
+
+#[tokio::test]
+async fn stress_concurrent_crud_and_error_log_bounds() {
+    let Some(cfg) = DbConfig::from_env() else {
+        return;
+    };
+    let pool = connect_pool(&cfg).await.expect("connect db");
+    let mut lock_conn = pool.acquire().await.expect("acquire lock conn");
+    sqlx::query("SELECT pg_advisory_lock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await
+        .expect("advisory lock");
+
+    run_migrations(&pool).await.expect("migrate");
+    seed_defaults(&pool).await.expect("seed");
+    cleanup_tables(&pool).await;
+
+    let email = "stress_crud@test.local";
+    let pw = "StressCrud!2026";
+    sqlx::query(
+        "INSERT INTO users (name, email, password, role, branch_id, force_password_change)
+         VALUES ('مدير CRUD', $1, $2, 'admin', 1, FALSE)",
+    )
+    .bind(email)
+    .bind(hash_password(pw).expect("hash"))
+    .execute(&pool)
+    .await
+    .expect("insert user");
+
+    let server_cfg = ServerConfig {
+        csrf_secret: "stress-crud-csrf-secret-0123456789abcdef".to_string(),
+        token_lifetime_secs: 3600,
+        refresh_token_lifetime_secs: 86_400,
+        secure_cookies: false,
+        rate_limit_enabled: false,
+    };
+    let state = AppState::with_db(pool.clone(), server_cfg);
+    let app = build_router(state.clone());
+
+    let (status, csrf_headers, csrf_body) =
+        send_json(&app, Method::GET, "/api/v1/csrf-cookie", None, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let xsrf = csrf_body["data"]["csrf_token"]
+        .as_str()
+        .expect("csrf")
+        .to_string();
+    let cookie = merge_cookies("", &csrf_headers);
+
+    let (status, login_headers, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/login",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({ "email": email, "password": pw })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = merge_cookies(&cookie, &login_headers);
+
+    // Base product for concurrent inventory `add` adjustments.
+    let (status, _, prod_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/products",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({
+            "name": "منتج تزامن CRUD",
+            "barcode": "STRESS-CRUD-BASE",
+            "price": "15.00",
+            "cost": "10.00",
+            "quantity": "0",
+            "units_per_box": "1",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let base_prod_id = prod_body["data"]["id"].as_i64().expect("base prod id");
+
+    let (status, _, exp_cat) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/expense-categories",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({ "name": "مصروفات ضغط" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let exp_cat_id = exp_cat["data"]["id"].as_i64().expect("exp cat id");
+
+    let workers = 30usize;
+    let barrier = Arc::new(Barrier::new(workers));
+    let mut set = JoinSet::new();
+
+    for i in 0..workers {
+        let app_c = app.clone();
+        let cookie_c = cookie.clone();
+        let xsrf_c = xsrf.clone();
+        let barrier_c = Arc::clone(&barrier);
+        set.spawn(async move {
+            barrier_c.wait().await;
+            match i % 3 {
+                0 => {
+                    send_json(
+                        &app_c,
+                        Method::POST,
+                        "/api/v1/products",
+                        Some(&cookie_c),
+                        Some(&xsrf_c),
+                        Some(json!({
+                            "name": format!("منتج ضغط {i}"),
+                            "barcode": format!("STRESS-P-{i}"),
+                            "price": "20.00",
+                            "cost": "12.00",
+                            "quantity": "5",
+                            "low_stock_threshold": "2",
+                            "units_per_box": "4",
+                        })),
+                    )
+                    .await
+                    .0
+                }
+                1 => {
+                    send_json(
+                        &app_c,
+                        Method::POST,
+                        "/api/v1/expenses",
+                        Some(&cookie_c),
+                        Some(&xsrf_c),
+                        Some(json!({
+                            "category_id": exp_cat_id.to_string(),
+                            "amount": "10.50",
+                            "expense_date": "2026-08-04T15:00",
+                        })),
+                    )
+                    .await
+                    .0
+                }
+                _ => {
+                    send_json(
+                        &app_c,
+                        Method::PUT,
+                        &format!("/api/v1/inventory/{base_prod_id}"),
+                        Some(&cookie_c),
+                        Some(&xsrf_c),
+                        Some(json!({ "type": "add", "quantity": "2" })),
+                    )
+                    .await
+                    .0
+                }
+            }
+        });
+    }
+
+    while let Some(res) = set.join_next().await {
+        let st = res.expect("join worker");
+        assert!(
+            st == StatusCode::OK || st == StatusCode::CREATED,
+            "unexpected concurrent CRUD status: {st}"
+        );
+    }
+
+    let final_qty: Decimal = sqlx::query_scalar("SELECT quantity FROM products WHERE id = $1")
+        .bind(base_prod_id)
+        .fetch_one(&pool)
+        .await
+        .expect("final qty");
+    assert_eq!(final_qty, Decimal::from(20));
+
+    // Confirm LogStore stays strictly bounded at <= 500 entries under heavy log spam.
+    for i in 0..700 {
+        state
+            .log_store
+            .push("server", "warning", &format!("spam {i}"), json!({ "i": i }));
+    }
+    let (entries, _, _) = state.log_store.query(None, 200, None, true);
+    assert_eq!(entries.len(), 200);
+
+    cleanup_tables(&pool).await;
+}

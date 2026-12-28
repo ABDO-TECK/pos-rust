@@ -1,6 +1,6 @@
 {
   "name": "pos-rust",
-  "version": "0.1.0-beta.3",
+  "version": "0.1.0-beta.4",
   "private": true,
   "description": "Arabic Offline-First POS Desktop built with Rust, Tauri 2, Axum & PostgreSQL",
   "scripts": {

@@ -3,6 +3,7 @@ pub mod audit;
 pub mod auth;
 pub mod backup;
 pub mod jobs;
+pub mod legacy_mysql_restore;
 pub mod loyalty;
 pub mod migrate;
 pub mod roles;
@@ -27,6 +28,7 @@ pub use auth::{
     rotate_refresh_token, AuthenticatedUser, RefreshRotation,
 };
 pub use backup::{export_sql_backup, factory_reset_database, restore_sql_backup, BACKUP_TABLES};
+pub use legacy_mysql_restore::{is_legacy_mysql_backup, restore_legacy_mysql_backup};
 pub use jobs::{
     dispatch_job, dispatch_job_unique, ensure_maintenance_jobs, find_job, process_all_pending,
     process_next_job, JobRecord, ProcessJobOutcome,

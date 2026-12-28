@@ -676,3 +676,431 @@ async fn beta_full_journey_e2e() {
     drop(lock_conn);
     pool.close().await;
 }
+
+#[tokio::test]
+async fn beta_legacy_mysql_restore_crud_updates_and_logs_e2e() {
+    let Some(cfg) = DbConfig::from_env() else {
+        return;
+    };
+    let pool = connect_pool(&cfg).await.expect("connect db");
+    let mut lock_conn = pool.acquire().await.expect("acquire lock conn");
+    sqlx::query("SELECT pg_advisory_lock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await
+        .expect("advisory lock");
+
+    run_migrations(&pool).await.expect("migrate");
+    seed_defaults(&pool).await.expect("seed");
+    cleanup_beta_tables(&pool).await;
+
+    let temp_root =
+        std::env::temp_dir().join(format!("pos_beta4_e2e_{}", generate_random_hex(6)));
+    let runtime_paths = RuntimePaths::from_roots(temp_root.join("cfg"), temp_root.join("data"));
+    runtime_paths.ensure_dirs().expect("ensure dirs");
+
+    let legacy_pw = "LegacyAdmin!2026";
+    let base_hash = bcrypt::hash(legacy_pw, 4).expect("bcrypt hash");
+    let php_bcrypt_hash = if let Some(rest) = base_hash.strip_prefix("$2b$") {
+        format!("$2y${rest}")
+    } else {
+        base_hash
+    };
+
+    // Realistic legacy MySQL dump matching pos_backup_2026-08-04 (1).sql structure.
+    let legacy_sql = format!(
+        r#"-- POS Database Backup
+SET FOREIGN_KEY_CHECKS=0;
+CREATE TABLE `branches` (`id` int(11) NOT NULL) ENGINE=InnoDB;
+INSERT INTO `branches` (`id`, `name`, `address`, `phone`, `is_active`, `created_at`) VALUES
+('1', 'الفرع الرئيسي', NULL, NULL, '1', '2026-05-20 21:58:08');
+INSERT INTO `categories` (`id`, `name`, `created_at`) VALUES
+('10', 'منظفات', '2026-04-09 16:35:00');
+INSERT INTO `products` (`id`, `name`, `barcode`, `box_barcode`, `price`, `cost`, `quantity`, `sell_by_weight`, `low_stock_threshold`, `units_per_box`, `category_id`, `created_at`, `updated_at`, `deleted_at`, `branch_id`) VALUES
+('9', 'فوج بخاخ', '6224009160037', NULL, '110.00', '95.00', '4', '0', '5', '1', '10', '2026-04-09 16:35:36', '2026-06-11 22:45:58', NULL, '1'),
+('10', 'صابون بالكيلو', '6224009160099', '', '50.00', '35.00', '10', '1', '2', '1', '10', '2026-04-09 16:35:36', '2026-06-11 22:45:58', NULL, '1');
+INSERT INTO `product_barcodes` (`id`, `product_id`, `barcode`) VALUES
+('1', '9', '6224009160038');
+INSERT INTO `users` (`id`, `name`, `email`, `password`, `role`, `is_active`, `force_password_change`, `created_at`, `branch_id`) VALUES
+('1', 'الحاج جمال', 'legacy_admin@pos.com', '{php_bcrypt_hash}', 'admin', '1', '0', '2026-04-09 16:32:28', '1');
+INSERT INTO `settings` (`key`, `value`, `updated_at`) VALUES
+('store_name', 'عالم المنظفات', '2026-04-09 16:43:04'),
+('tax_enabled', '0', '2026-04-09 16:42:53');
+INSERT INTO `suppliers` (`id`, `name`, `phone`, `email`, `address`, `initial_balance`, `created_at`, `deleted_at`) VALUES
+('2', 'مورد قديم', '01011112222', NULL, NULL, '0.00', '2026-07-01 10:00:00', NULL);
+INSERT INTO `purchase_invoices` (`id`, `supplier_id`, `total`, `items_count`, `notes`, `created_at`, `branch_id`) VALUES
+('1', '2', '190.00', '1', NULL, '2026-07-05 22:35:13', '1');
+INSERT INTO `purchases` (`id`, `purchase_invoice_id`, `supplier_id`, `product_id`, `quantity`, `cost`, `total`, `notes`, `created_at`) VALUES
+('1', '1', '2', '9', '2', '95.00', '190.00', NULL, '2026-07-05 22:35:13');
+INSERT INTO `invoices` (`id`, `user_id`, `customer_id`, `subtotal`, `discount`, `tax`, `total`, `payment_method`, `amount_paid`, `change_due`, `amount_due`, `status`, `created_at`, `deleted_at`, `branch_id`) VALUES
+('2', '1', NULL, '110.00', '0.00', '0.00', '110.00', 'cash', '110.00', '0.00', '0.00', 'completed', '2026-06-13 23:27:57', NULL, '1');
+INSERT INTO `invoice_items` (`id`, `invoice_id`, `product_id`, `quantity`, `price`, `unit_cost`, `subtotal`) VALUES
+('1', '2', '9', '1', '110.00', '95.00', '110.00');
+INSERT INTO `audit_logs` (`id`, `user_id`, `action`, `entity_type`, `entity_id`, `old_value`, `new_value`, `ip_address`, `created_at`) VALUES
+('1', '1', 'update_product', 'product', '9', NULL, '{{\"name\":\"فوج بخاخ\",\"price\":\"110.00\"}}', '127.0.0.1', '2026-06-10 22:19:19');
+INSERT INTO `migrations` (`id`, `name`) VALUES ('1', 'legacy_001');
+INSERT INTO `tokens` (`id`, `user_id`, `token`) VALUES ('1', '1', 'ignored_token');
+INSERT INTO `permissions` (`id`, `name`) VALUES ('1', 'ignored.perm');
+"#
+    );
+
+    let legacy_path = runtime_paths.backups_dir.join("legacy_mysql_backup.sql");
+    std::fs::write(&legacy_path, &legacy_sql).expect("write legacy backup");
+
+    let _safety = restore_backup_file(
+        pool.clone(),
+        None,
+        runtime_paths.backups_dir.clone(),
+        legacy_path,
+    )
+    .await
+    .expect("legacy mysql restore should succeed");
+
+    let store_name: String =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'store_name'")
+            .fetch_one(&pool)
+            .await
+            .expect("store_name");
+    assert_eq!(store_name, "عالم المنظفات");
+
+    let weight_unit: String = sqlx::query_scalar("SELECT unit_type FROM products WHERE id = 10")
+        .fetch_one(&pool)
+        .await
+        .expect("unit_type");
+    assert_eq!(weight_unit, "weight");
+
+    let extra_bc_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM product_barcodes WHERE product_id = 9")
+            .fetch_one(&pool)
+            .await
+            .expect("count extra barcode");
+    assert_eq!(extra_bc_count, 1);
+
+    // Native PostgreSQL export & restore round-trip must succeed with zero COPY stdin errors.
+    let (pg_name, pg_bytes) = create_backup_bytes(&pool, None, &runtime_paths.backups_dir)
+        .await
+        .expect("native pg backup");
+    let pg_text = String::from_utf8(pg_bytes).expect("utf8 backup");
+    assert!(!pg_text.contains("FROM stdin;"));
+    let _safety2 = restore_backup_file(
+        pool.clone(),
+        None,
+        runtime_paths.backups_dir.clone(),
+        runtime_paths.backups_dir.join(pg_name),
+    )
+    .await
+    .expect("native pg restore should succeed");
+
+    let server_cfg = ServerConfig {
+        csrf_secret: "beta4-e2e-csrf-secret-key-0123456789abcdef".to_string(),
+        token_lifetime_secs: 3600,
+        refresh_token_lifetime_secs: 86_400,
+        secure_cookies: false,
+        rate_limit_enabled: false,
+    };
+    let state = AppState::with_runtime(pool.clone(), server_cfg, runtime_paths.clone(), None, None);
+    let app = build_router(state.clone());
+
+    // 1. Login with restored legacy PHP bcrypt user & verify transparent Argon2id upgrade.
+    let (status, csrf_headers, csrf_body) =
+        send_json(&app, Method::GET, "/api/v1/csrf-cookie", None, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let xsrf = csrf_body["data"]["csrf_token"]
+        .as_str()
+        .expect("csrf")
+        .to_string();
+    let cookie = merge_cookies("", &csrf_headers);
+
+    let (status, login_headers, login_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/login",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({ "email": "legacy_admin@pos.com", "password": legacy_pw })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "legacy bcrypt login: {login_body}");
+    let cookie = merge_cookies(&cookie, &login_headers);
+
+    let upgraded_hash: String =
+        sqlx::query_scalar("SELECT password FROM users WHERE email = 'legacy_admin@pos.com'")
+            .fetch_one(&pool)
+            .await
+            .expect("upgraded hash");
+    assert!(
+        upgraded_hash.starts_with("$argon2id$"),
+        "expected transparent Argon2id upgrade, got {upgraded_hash}"
+    );
+
+    // 2. Stringified CRUD regression (Products + clear category, Expenses datetime-local,
+    //    Users numeric is_active, Branches numeric is_active, Inventory add/subtract/set,
+    //    Purchases string IDs, Sales string IDs).
+    let (status, _, prod_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/products",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({
+            "name": "منتج بصيغة نصوص",
+            "price": "45.50",
+            "cost": "30.00",
+            "quantity": "10",
+            "low_stock_threshold": "5",
+            "units_per_box": "12",
+            "category_id": "10",
+            "sell_by_weight": 0,
+            "unit_type": "piece",
+            "barcode": "STR-CRUD-100",
+            "additional_barcodes": [],
+            "sizes": [],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "string product create: {prod_res}");
+    let str_prod_id = prod_res["data"]["id"].as_i64().expect("product id");
+    assert_eq!(prod_res["data"]["category_id"], 10);
+    assert_eq!(prod_res["data"]["units_per_box"], 12);
+
+    let (status, _, upd_prod) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/products/{str_prod_id}"),
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({ "category_id": null, "units_per_box": "6" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "product clear category: {upd_prod}");
+    assert!(upd_prod["data"]["category_id"].is_null());
+    assert_eq!(upd_prod["data"]["units_per_box"], 6);
+
+    let (status, _, inv_add) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/inventory/{str_prod_id}"),
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({ "type": "add", "quantity": "5" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "inventory add: {inv_add}");
+    assert_eq!(inv_add["data"]["quantity"], 15.0);
+
+    let (status, _, inv_sub) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/inventory/{str_prod_id}"),
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({ "type": "subtract", "quantity": "3" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "inventory subtract: {inv_sub}");
+    assert_eq!(inv_sub["data"]["quantity"], 12.0);
+
+    let (status, _, exp_cat) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/expense-categories",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({ "name": "كهرباء" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{exp_cat}");
+    let exp_cat_id = exp_cat["data"]["id"].as_i64().expect("exp_cat_id");
+
+    let (status, _, exp_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/expenses",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({
+            "category_id": exp_cat_id.to_string(),
+            "amount": "125.50",
+            "expense_date": "2026-08-04T14:30",
+            "notes": "فاتورة كهرباء",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "datetime-local expense: {exp_res}");
+
+    let (status, _, branch_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/branches",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({ "name": "فرع ثاني", "is_active": 1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "numeric bool branch: {branch_res}");
+
+    let (status, _, new_user) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/users",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({
+            "name": "كاشير جديد",
+            "email": "cashier_num@pos.com",
+            "password": "CashierPass!2026",
+            "role": "cashier",
+            "is_active": 1,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "numeric bool user create: {new_user}");
+    let new_user_id = new_user["data"]["id"].as_i64().expect("new_user_id");
+
+    let (status, _, upd_user) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/users/{new_user_id}"),
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({ "is_active": 0 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "numeric bool user update: {upd_user}");
+    assert_eq!(upd_user["data"]["is_active"], false);
+
+    let (status, _, pur_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/purchases/bulk",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({
+            "supplier_id": "2",
+            "payment_type": "cash",
+            "items": [{
+                "product_id": str_prod_id.to_string(),
+                "quantity": "2",
+                "cost": "28.00",
+                "update_cost": true,
+            }],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "string bulk purchase: {pur_res}");
+
+    let (status, _, sale_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/sales",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({
+            "idempotency_key": Uuid::new_v4().to_string(),
+            "payment_method": "cash",
+            "items": [{ "product_id": str_prod_id.to_string(), "quantity": "2" }],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "string sale: {sale_res}");
+
+    // 3. Admin Update Center: permanent active beta & stable channels + transition preview.
+    let (status, _, upd_status) =
+        send_json(&app, Method::GET, "/api/v1/updates/status", Some(&cookie), None, None).await;
+    assert_eq!(status, StatusCode::OK, "{upd_status}");
+    assert_eq!(upd_status["data"]["installed_channel"], "beta");
+    let channels = upd_status["data"]["available_channels"]
+        .as_array()
+        .expect("available_channels");
+    assert!(channels.iter().any(|c| c == "stable"));
+    assert!(channels.iter().any(|c| c == "beta"));
+
+    let (status, _, sw_stable) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/updates/channel",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({ "channel": "stable" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sw_stable}");
+
+    let (status, _, preview_stable) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/updates/transition/preview",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview_stable}");
+    assert_eq!(preview_stable["data"]["selected_channel"], "stable");
+    assert_eq!(preview_stable["data"]["installed"]["channel"], "beta");
+    assert!(preview_stable["data"]["message"].is_string());
+
+    let (status, _, sw_beta) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/updates/channel",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({ "channel": "beta" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sw_beta}");
+
+    let (status, _, hc) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/updates/recovery/health-check",
+        Some(&cookie),
+        Some(&xsrf),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{hc}");
+    assert_eq!(hc["data"]["healthy"], true);
+
+    // 4. Error & Event Log: startup info + captured 4xx warning with `created_at` field.
+    let (status, _, _) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/products/9999999",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _, logs_res) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/admin/error-logs?level=all&limit=10",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{logs_res}");
+    let entries = logs_res["data"].as_array().expect("log entries");
+    assert!(!entries.is_empty(), "expected startup & warning logs");
+    assert!(entries[0]["created_at"].is_string());
+    assert!(entries.iter().any(|e| e["source"] == "server" && e["level"] == "info"));
+    assert!(entries.iter().any(|e| e["source"] == "server" && e["level"] == "warning"));
+
+    cleanup_beta_tables(&pool).await;
+    let _ = sqlx::query("DELETE FROM branches WHERE id > 1")
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM settings WHERE key IN ('store_name', 'update_channel')")
+        .execute(&pool)
+        .await;
+    let _ = std::fs::remove_dir_all(&temp_root);
+    let _ = sqlx::query("SELECT pg_advisory_unlock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await;
+    drop(lock_conn);
+    pool.close().await;
+}

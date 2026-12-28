@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 
 use crate::error::ApiError;
 use crate::middleware::auth::{require_pool, AuthContext};
+use crate::routes::parse_opt_i64;
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -27,7 +28,7 @@ pub struct ExpenseCategoryPayload {
 
 #[derive(Debug, Deserialize)]
 pub struct ExpensePayload {
-    pub category_id: Option<i64>,
+    pub category_id: Option<Value>,
     pub amount: Option<Value>,
     pub notes: Option<String>,
     pub expense_date: Option<String>,
@@ -134,8 +135,15 @@ fn parse_expense_datetime(raw: Option<&str>, field: &str) -> Result<DateTime<Utc
     if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
         return Ok(dt.with_timezone(&Utc));
     }
-    if let Ok(ndt) = NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S") {
-        return Ok(DateTime::from_naive_utc_and_offset(ndt, Utc));
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+    ] {
+        if let Ok(ndt) = NaiveDateTime::parse_from_str(s, fmt) {
+            return Ok(DateTime::from_naive_utc_and_offset(ndt, Utc));
+        }
     }
     if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
         return Ok(DateTime::from_naive_utc_and_offset(
@@ -145,7 +153,7 @@ fn parse_expense_datetime(raw: Option<&str>, field: &str) -> Result<DateTime<Utc
     }
     Err(ApiError::validation(
         "صيغة التاريخ غير صالحة",
-        json!({ field: ["Expected YYYY-MM-DD or RFC3339"] }),
+        json!({ field: ["Expected YYYY-MM-DD, YYYY-MM-DDTHH:MM, or RFC3339"] }),
     ))
 }
 
@@ -503,9 +511,11 @@ pub async fn create_expense(
 ) -> Result<Response, ApiError> {
     auth.require_permission(&state, PERM_EXPENSES_CREATE)
         .await?;
-    let category_id = payload.category_id.filter(|&id| id > 0).ok_or_else(|| {
-        ApiError::validation("التصنيف مطلوب", json!({ "category_id": ["Required"] }))
-    })?;
+    let category_id = parse_opt_i64(payload.category_id.as_ref(), "category_id")?
+        .filter(|&id| id > 0)
+        .ok_or_else(|| {
+            ApiError::validation("التصنيف مطلوب", json!({ "category_id": ["Required"] }))
+        })?;
     let amount = parse_amount(payload.amount.as_ref())?;
     let expense_date = parse_expense_datetime(payload.expense_date.as_deref(), "expense_date")?;
     let notes = payload
@@ -597,9 +607,11 @@ pub async fn update_expense(
 ) -> Result<Json<ApiResponse<ExpenseRecord>>, ApiError> {
     auth.require_permission(&state, PERM_EXPENSES_UPDATE)
         .await?;
-    let category_id = payload.category_id.filter(|&id| id > 0).ok_or_else(|| {
-        ApiError::validation("التصنيف مطلوب", json!({ "category_id": ["Required"] }))
-    })?;
+    let category_id = parse_opt_i64(payload.category_id.as_ref(), "category_id")?
+        .filter(|&id| id > 0)
+        .ok_or_else(|| {
+            ApiError::validation("التصنيف مطلوب", json!({ "category_id": ["Required"] }))
+        })?;
     let amount = parse_amount(payload.amount.as_ref())?;
     let expense_date = parse_expense_datetime(payload.expense_date.as_deref(), "expense_date")?;
     let notes = payload

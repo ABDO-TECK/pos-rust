@@ -13,6 +13,7 @@ use sqlx::FromRow;
 use crate::error::ApiError;
 use crate::middleware::auth::{require_pool, AuthContext};
 use crate::routes::auth::append_clear_auth_cookies;
+use crate::routes::parse_opt_bool;
 use crate::state::AppState;
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -48,6 +49,7 @@ pub struct CreateUserPayload {
     pub email: Option<String>,
     pub password: Option<String>,
     pub role: Option<String>,
+    pub is_active: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,7 +59,7 @@ pub struct UpdateUserPayload {
     pub password: Option<String>,
     pub current_password: Option<String>,
     pub role: Option<String>,
-    pub is_active: Option<bool>,
+    pub is_active: Option<Value>,
 }
 
 pub async fn index(
@@ -171,6 +173,7 @@ pub async fn store(
         ));
     }
 
+    let is_active = parse_opt_bool(payload.is_active.as_ref(), "is_active")?.unwrap_or(true);
     let password_hash = hash_password(&password)?;
     let mut tx = pool
         .begin()
@@ -179,13 +182,14 @@ pub async fn store(
 
     let created: UserRecord = sqlx::query_as(
         "INSERT INTO users (name, email, password, role, is_active, force_password_change, branch_id)
-         VALUES ($1, $2, $3, $4, TRUE, TRUE, $5)
+         VALUES ($1, $2, $3, $4, $5, TRUE, $6)
          RETURNING id, name, email, role, is_active, force_password_change, branch_id, created_at",
     )
     .bind(&name)
     .bind(&email)
     .bind(password_hash)
     .bind(&role)
+    .bind(is_active)
     .bind(auth.user.branch_id)
     .fetch_one(&mut *tx)
     .await
@@ -305,7 +309,7 @@ pub async fn update(
         target.role
     };
     let next_active = if is_admin {
-        payload.is_active.unwrap_or(target.is_active)
+        parse_opt_bool(payload.is_active.as_ref(), "is_active")?.unwrap_or(target.is_active)
     } else {
         target.is_active
     };

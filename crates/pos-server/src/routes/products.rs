@@ -19,6 +19,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 
 use crate::error::ApiError;
 use crate::middleware::auth::{require_pool, AuthContext};
+use crate::routes::{parse_opt_i32, parse_opt_i64};
 use crate::state::AppState;
 
 const MAX_ADDITIONAL_BARCODES: usize = 20;
@@ -134,13 +135,13 @@ pub struct BarcodeQuery {
 
 #[derive(Debug, Deserialize)]
 pub struct SizePayload {
-    pub id: Option<i64>,
+    pub id: Option<Value>,
     pub size_name: Option<String>,
     pub barcode: Option<String>,
     pub price: Option<Value>,
     pub cost: Option<Value>,
     pub quantity: Option<Value>,
-    pub low_stock_threshold: Option<i32>,
+    pub low_stock_threshold: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -154,9 +155,9 @@ pub struct ProductPayload {
     pub quantity: Option<Value>,
     pub unit_type: Option<String>,
     pub sell_by_weight: Option<Value>,
-    pub low_stock_threshold: Option<i32>,
-    pub units_per_box: Option<i32>,
-    pub category_id: Option<i64>,
+    pub low_stock_threshold: Option<Value>,
+    pub units_per_box: Option<Value>,
+    pub category_id: Option<Value>,
     pub sizes: Option<Vec<SizePayload>>,
 }
 
@@ -759,8 +760,16 @@ pub async fn store(
     )
     .map_err(|e| ApiError::validation("نوع الوحدة غير صالح", json!({ "unit_type": [e] })))?;
     let is_weight = unit_type == "weight";
-    let units_per_box = payload.units_per_box.unwrap_or(1).max(1);
-    let low_stock_threshold = payload.low_stock_threshold.unwrap_or(5).max(0);
+    let units_per_box = parse_opt_i32(payload.units_per_box.as_ref(), "units_per_box")?
+        .unwrap_or(1)
+        .max(1);
+    let low_stock_threshold = parse_opt_i32(
+        payload.low_stock_threshold.as_ref(),
+        "low_stock_threshold",
+    )?
+    .unwrap_or(5)
+    .max(0);
+    let category_id = parse_opt_i64(payload.category_id.as_ref(), "category_id")?;
 
     let raw_main = payload.barcode.unwrap_or_default().trim().to_string();
     let is_auto_barcode = raw_main.is_empty();
@@ -819,7 +828,7 @@ pub async fn store(
     .bind(&unit_type)
     .bind(low_stock_threshold)
     .bind(units_per_box)
-    .bind(payload.category_id)
+    .bind(category_id)
     .bind(auth.user.branch_id)
     .fetch_one(&mut *tx)
     .await
@@ -849,10 +858,12 @@ pub async fn store(
             let s_qty = parse_decimal(size.quantity.as_ref(), Decimal::ZERO).map_err(|e| {
                 ApiError::validation("كمية المقاس غير صالحة", json!({ "sizes": [e] }))
             })?;
-            let s_low = size
-                .low_stock_threshold
-                .unwrap_or(low_stock_threshold)
-                .max(0);
+            let s_low = parse_opt_i32(
+                size.low_stock_threshold.as_ref(),
+                "sizes.low_stock_threshold",
+            )?
+            .unwrap_or(low_stock_threshold)
+            .max(0);
             let raw_sb = size.barcode.unwrap_or_default().trim().to_string();
             let auto_sb = raw_sb.is_empty();
             let s_barcode = if auto_sb {
@@ -878,7 +889,7 @@ pub async fn store(
             .bind(s_qty)
             .bind(&unit_type)
             .bind(s_low)
-            .bind(payload.category_id)
+            .bind(category_id)
             .bind(product_id)
             .bind(&size_name)
             .bind(auth.user.branch_id)
@@ -899,7 +910,7 @@ pub async fn store(
         "product",
         Some(product_id),
         None,
-        Some(json!({ "name": name, "category_id": payload.category_id })),
+        Some(json!({ "name": name, "category_id": category_id })),
         Some(auth.client_ip()),
     )
     .await?;
@@ -1019,9 +1030,20 @@ pub async fn update(
         old_unit
     };
     let is_weight = unit_type == "weight";
-    let low_stock_threshold = payload.low_stock_threshold.unwrap_or(old_low).max(0);
-    let units_per_box = payload.units_per_box.unwrap_or(old_upb).max(1);
-    let category_id = payload.category_id.or(old_cat);
+    let low_stock_threshold = parse_opt_i32(
+        payload.low_stock_threshold.as_ref(),
+        "low_stock_threshold",
+    )?
+    .unwrap_or(old_low)
+    .max(0);
+    let units_per_box = parse_opt_i32(payload.units_per_box.as_ref(), "units_per_box")?
+        .unwrap_or(old_upb)
+        .max(1);
+    let category_id = if payload.category_id.is_some() {
+        parse_opt_i64(payload.category_id.as_ref(), "category_id")?
+    } else {
+        old_cat
+    };
 
     let extra_opt = match payload.additional_barcodes.as_deref() {
         Some(list) => Some(
@@ -1109,12 +1131,14 @@ pub async fn update(
             let s_qty = parse_decimal(size.quantity.as_ref(), Decimal::ZERO).map_err(|e| {
                 ApiError::validation("كمية المقاس غير صالحة", json!({ "sizes": [e] }))
             })?;
-            let s_low = size
-                .low_stock_threshold
-                .unwrap_or(low_stock_threshold)
-                .max(0);
+            let s_low = parse_opt_i32(
+                size.low_stock_threshold.as_ref(),
+                "sizes.low_stock_threshold",
+            )?
+            .unwrap_or(low_stock_threshold)
+            .max(0);
 
-            if let Some(size_id) = size.id {
+            if let Some(size_id) = parse_opt_i64(size.id.as_ref(), "sizes.id")? {
                 let raw_sb = size.barcode.unwrap_or_default().trim().to_string();
                 if !raw_sb.is_empty() {
                     assert_barcodes_available(

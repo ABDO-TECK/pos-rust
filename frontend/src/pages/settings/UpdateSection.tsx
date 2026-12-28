@@ -438,7 +438,13 @@ export default function UpdateSection() {
       </div>
 
 
-      <ChannelTransitionPanel channel={currentChannel} installedVersion={updateStatus?.current_version || currentVersion || '—'} installedChannel={updateStatus?.installed_channel || 'retired'} disabled={savingChannel || normalApplyingUpdate || rollingBack} onBusy={setTransitionBusy} />
+      <ChannelTransitionPanel
+        channel={currentChannel}
+        installedVersion={updateStatus?.current_version || currentVersion || '—'}
+        installedChannel={updateStatus?.installed_channel || ((updateStatus?.current_version || currentVersion || '').includes('-') ? 'beta' : 'stable')}
+        disabled={savingChannel || normalApplyingUpdate || rollingBack}
+        onBusy={setTransitionBusy}
+      />
 
       {/* Interrupted Update Recovery Banner */}
       {updateStatus?.interrupted_update?.interrupted && (
@@ -523,7 +529,7 @@ export default function UpdateSection() {
               v{currentVersion || '0.0.0'}
             </div>
             <div style={{ fontSize: '0.72rem', color: '#10b981', fontWeight: 600, marginTop: '0.2rem' }}>
-              Delta v1.1.48
+              Rust + Tauri · قناة {(updateStatus?.installed_channel || ((updateStatus?.current_version || currentVersion || '').includes('-') ? 'beta' : 'stable')).toUpperCase()}
             </div>
           </div>
 

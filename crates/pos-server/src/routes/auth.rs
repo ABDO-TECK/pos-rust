@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use cookie::time::Duration as CookieDuration;
 use cookie::{Cookie, SameSite};
-use pos_core::{hash_password, verify_password, ApiResponse};
+use pos_core::{hash_password, is_legacy_bcrypt_hash, verify_password, ApiResponse};
 use pos_db::{
     create_access_token, create_refresh_token, delete_access_token, find_user_by_id,
     find_user_for_login, generate_random_hex, revoke_refresh_token, rotate_refresh_token,
@@ -173,6 +173,20 @@ pub async fn login(
         return Err(ApiError::unauthorized(
             "البريد الإلكتروني أو كلمة المرور غير صحيحة",
         ));
+    }
+
+    // Transparently upgrade restored legacy PHP bcrypt ($2y$) hashes to Argon2id on login.
+    if is_legacy_bcrypt_hash(hash_ref) {
+        if let Ok(upgraded_hash) = hash_password(&password) {
+            if let Err(err) = sqlx::query("UPDATE users SET password = $1 WHERE id = $2")
+                .bind(upgraded_hash)
+                .bind(user.id)
+                .execute(pool)
+                .await
+            {
+                tracing::warn!(user_id = user.id, "Failed to upgrade bcrypt hash: {err}");
+            }
+        }
     }
 
     let access_token = create_access_token(pool, user.id, state.config.token_lifetime_secs).await?;

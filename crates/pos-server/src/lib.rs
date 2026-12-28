@@ -336,11 +336,24 @@ pub fn build_router_with_spa(state: AppState, static_dir: Option<PathBuf>) -> Ro
         .route("/api/v1/qz/sign", post(routes::backup::qz_sign))
         .route("/api/v1/updates/status", get(routes::updates::status))
         .route("/api/v1/updates/check", get(routes::updates::check))
+        .route("/api/v1/updates/apply", post(routes::updates::apply_update))
+        .route(
+            "/api/v1/updates/rollback",
+            post(routes::updates::rollback_update),
+        )
         .route("/api/v1/updates/history", get(routes::updates::history))
         .route("/api/v1/updates/snapshots", get(routes::updates::snapshots))
         .route(
             "/api/v1/updates/channel",
             get(routes::updates::get_channel).post(routes::updates::set_channel),
+        )
+        .route(
+            "/api/v1/updates/transition/preview",
+            post(routes::updates::transition_preview),
+        )
+        .route(
+            "/api/v1/updates/transition/apply",
+            post(routes::updates::transition_apply),
         )
         .route(
             "/api/v1/updates/customer-status",
@@ -371,6 +384,14 @@ pub fn build_router_with_spa(state: AppState, static_dir: Option<PathBuf>) -> Ro
             get(routes::updates::recovery_diagnose),
         )
         .route(
+            "/api/v1/admin/updates/recovery/health-check",
+            post(routes::updates::recovery_health_check),
+        )
+        .route(
+            "/api/v1/admin/updates/recovery/execute",
+            post(routes::updates::recovery_execute),
+        )
+        .route(
             "/api/v1/admin/updates/recovery/audit",
             get(routes::updates::recovery_audit),
         );
@@ -385,6 +406,10 @@ pub fn build_router_with_spa(state: AppState, static_dir: Option<PathBuf>) -> Ro
         .layer(axum_middleware::from_fn_with_state(
             state.clone(),
             middleware::csrf::csrf_middleware,
+        ))
+        .layer(axum_middleware::from_fn_with_state(
+            state.clone(),
+            middleware::error_log::error_log_middleware,
         ))
         .layer(axum_middleware::from_fn(
             middleware::headers::headers_middleware,

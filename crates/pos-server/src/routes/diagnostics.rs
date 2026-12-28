@@ -414,7 +414,7 @@ fn respond_logs(
         .level
         .as_deref()
         .map(str::trim)
-        .filter(|s| matches!(*s, "info" | "warning" | "error"));
+        .filter(|s| matches!(*s, "critical" | "error" | "warning" | "info" | "debug"));
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let (data, next_cursor, has_more) =
         state

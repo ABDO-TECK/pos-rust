@@ -72,11 +72,23 @@ pub fn is_newer_version(candidate: &str, current: &str) -> bool {
     compare_versions(candidate, current) == Some(Ordering::Greater)
 }
 
+/// Filters releases by active channel. Both `stable` and `beta` remain permanently active:
+/// - `stable`: only final releases without pre-release suffixes.
+/// - `beta`: beta pre-releases and newer stable releases (never alpha).
 pub fn version_matches_channel(version: &str, channel: &str) -> bool {
     match channel {
         "alpha" => true,
         "beta" => !version.contains("-alpha"),
         _ => !version.contains('-'),
+    }
+}
+
+/// Normalizes an installed version's channel label to the active public channels.
+pub fn normalized_installed_channel(version: &str) -> &'static str {
+    if version.contains('-') {
+        "beta"
+    } else {
+        "stable"
     }
 }
 
@@ -94,6 +106,13 @@ pub struct UpdateCheckSummary {
     pub current_version: String,
     pub latest_version: Option<String>,
     pub channel: String,
+    pub installed_channel: String,
+    pub tag_name: Option<String>,
+    pub released_at: Option<String>,
+    pub update_type: String,
+    pub download_url: Option<String>,
+    pub delta_url: Option<String>,
+    pub manifest_url: Option<String>,
     pub changelog: Vec<String>,
     pub updates_disabled: bool,
     pub updates_unreachable: bool,
@@ -102,15 +121,24 @@ pub struct UpdateCheckSummary {
 }
 
 #[derive(Debug, Deserialize)]
+struct GhAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct GhRelease {
     tag_name: String,
     html_url: Option<String>,
     body: Option<String>,
     draft: Option<bool>,
+    published_at: Option<String>,
+    assets: Option<Vec<GhAsset>>,
 }
 
-/// Checks GitHub Releases for a newer version permitted by the configured channel.
+/// Checks GitHub Releases for the latest version permitted by the configured channel.
 pub async fn check_github_release(channel: &str, current_version: &str) -> UpdateCheckSummary {
+    let installed_channel = normalized_installed_channel(current_version).to_string();
     let disabled = std::env::var("POS_UPDATES_DISABLED")
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"))
         .unwrap_or(false);
@@ -122,6 +150,13 @@ pub async fn check_github_release(channel: &str, current_version: &str) -> Updat
             current_version: current_version.to_string(),
             latest_version: None,
             channel: channel.to_string(),
+            installed_channel,
+            tag_name: None,
+            released_at: None,
+            update_type: "full".to_string(),
+            download_url: None,
+            delta_url: None,
+            manifest_url: None,
             changelog: Vec::new(),
             updates_disabled: true,
             updates_unreachable: false,
@@ -143,6 +178,13 @@ pub async fn check_github_release(channel: &str, current_version: &str) -> Updat
                 current_version: current_version.to_string(),
                 latest_version: None,
                 channel: channel.to_string(),
+                installed_channel,
+                tag_name: None,
+                released_at: None,
+                update_type: "full".to_string(),
+                download_url: None,
+                delta_url: None,
+                manifest_url: None,
                 changelog: Vec::new(),
                 updates_disabled: false,
                 updates_unreachable: true,
@@ -161,6 +203,13 @@ pub async fn check_github_release(channel: &str, current_version: &str) -> Updat
                 current_version: current_version.to_string(),
                 latest_version: None,
                 channel: channel.to_string(),
+                installed_channel,
+                tag_name: None,
+                released_at: None,
+                update_type: "full".to_string(),
+                download_url: None,
+                delta_url: None,
+                manifest_url: None,
                 changelog: Vec::new(),
                 updates_disabled: false,
                 updates_unreachable: true,
@@ -175,6 +224,13 @@ pub async fn check_github_release(channel: &str, current_version: &str) -> Updat
                 current_version: current_version.to_string(),
                 latest_version: None,
                 channel: channel.to_string(),
+                installed_channel,
+                tag_name: None,
+                released_at: None,
+                update_type: "full".to_string(),
+                download_url: None,
+                delta_url: None,
+                manifest_url: None,
                 changelog: Vec::new(),
                 updates_disabled: false,
                 updates_unreachable: true,
@@ -198,6 +254,28 @@ pub async fn check_github_release(channel: &str, current_version: &str) -> Updat
     match best {
         Some((latest, rel)) => {
             let has_update = is_newer_version(&latest, current_version);
+            let expected_delta =
+                format!("POS-Desktop-Delta-{current_version}-to-{latest}-x64.xdelta");
+            let mut download_url = None;
+            let mut delta_url = None;
+            let mut manifest_url = None;
+            if let Some(assets) = rel.assets {
+                for asset in assets {
+                    if asset.name.starts_with("POS-Desktop-Setup-") && asset.name.ends_with(".exe")
+                    {
+                        download_url = Some(asset.browser_download_url.clone());
+                    } else if asset.name == expected_delta {
+                        delta_url = Some(asset.browser_download_url.clone());
+                    } else if asset.name == "update-manifest.json" {
+                        manifest_url = Some(asset.browser_download_url.clone());
+                    }
+                }
+            }
+            let update_type = if delta_url.is_some() {
+                "delta".to_string()
+            } else {
+                "full".to_string()
+            };
             let changelog = rel
                 .body
                 .unwrap_or_default()
@@ -217,6 +295,13 @@ pub async fn check_github_release(channel: &str, current_version: &str) -> Updat
                 current_version: current_version.to_string(),
                 latest_version: Some(latest),
                 channel: channel.to_string(),
+                installed_channel,
+                tag_name: Some(rel.tag_name),
+                released_at: rel.published_at,
+                update_type,
+                download_url,
+                delta_url,
+                manifest_url,
                 changelog,
                 updates_disabled: false,
                 updates_unreachable: false,
@@ -230,10 +315,20 @@ pub async fn check_github_release(channel: &str, current_version: &str) -> Updat
             current_version: current_version.to_string(),
             latest_version: None,
             channel: channel.to_string(),
+            installed_channel,
+            tag_name: None,
+            released_at: None,
+            update_type: "full".to_string(),
+            download_url: None,
+            delta_url: None,
+            manifest_url: None,
             changelog: Vec::new(),
             updates_disabled: false,
             updates_unreachable: false,
-            message: None,
+            message: Some(format!(
+                "لا يوجد إصدار منشور حالياً على قناة {} بعد.",
+                channel.to_uppercase()
+            )),
             release_url: None,
         },
     }
@@ -252,12 +347,16 @@ mod tests {
     }
 
     #[test]
-    fn channel_filter_restricts_prereleases_appropriately() {
+    fn channel_filter_keeps_beta_and_stable_permanently_active() {
         assert!(version_matches_channel("0.1.0-alpha.8", "alpha"));
         assert!(!version_matches_channel("0.1.0-alpha.8", "beta"));
         assert!(version_matches_channel("0.1.0-beta.1", "beta"));
+        assert!(version_matches_channel("1.0.1-beta.1", "beta"));
         assert!(!version_matches_channel("0.1.0-beta.1", "stable"));
         assert!(version_matches_channel("1.0.0", "stable"));
+        assert!(version_matches_channel("1.0.0", "beta"));
+        assert_eq!(normalized_installed_channel("0.1.0-beta.4"), "beta");
+        assert_eq!(normalized_installed_channel("1.0.0"), "stable");
     }
 
     #[test]

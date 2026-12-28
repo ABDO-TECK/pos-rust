@@ -34,8 +34,23 @@ pub fn hash_password(plain: &str) -> Result<String, AppError> {
         .map_err(|err| AppError::Internal(format!("Password hashing failed: {err}")))
 }
 
-/// Verifies a plaintext password against a PHC-encoded Argon2 hash.
+/// Returns `true` when `encoded_hash` uses a legacy bcrypt prefix (`$2y$`, `$2a$`, `$2b$`).
+pub fn is_legacy_bcrypt_hash(encoded_hash: &str) -> bool {
+    encoded_hash.starts_with("$2y$")
+        || encoded_hash.starts_with("$2a$")
+        || encoded_hash.starts_with("$2b$")
+}
+
+/// Verifies a plaintext password against a PHC-encoded Argon2 hash or legacy PHP bcrypt hash.
 pub fn verify_password(plain: &str, encoded_hash: &str) -> bool {
+    if is_legacy_bcrypt_hash(encoded_hash) {
+        let normalized = if let Some(rest) = encoded_hash.strip_prefix("$2y$") {
+            format!("$2b${rest}")
+        } else {
+            encoded_hash.to_string()
+        };
+        return bcrypt::verify(plain, &normalized).unwrap_or(false);
+    }
     let Ok(parsed) = PasswordHash::new(encoded_hash) else {
         return false;
     };
@@ -105,5 +120,20 @@ mod tests {
         assert_eq!(first.len(), 36);
         assert_ne!(first, second);
         assert!(validate_strong_password(&first).is_ok());
+    }
+
+    #[test]
+    fn verifies_legacy_php_bcrypt_hash() {
+        let base_hash = bcrypt::hash("LegacyPass123", 4).expect("bcrypt hash");
+        let php_hash = if let Some(rest) = base_hash.strip_prefix("$2b$") {
+            format!("$2y${rest}")
+        } else {
+            base_hash
+        };
+        assert!(is_legacy_bcrypt_hash(&php_hash));
+        assert!(verify_password("LegacyPass123", &php_hash));
+        assert!(!verify_password("WrongPass123", &php_hash));
+        let argon = hash_password("StrongPass123").expect("argon2 hash");
+        assert!(!is_legacy_bcrypt_hash(&argon));
     }
 }

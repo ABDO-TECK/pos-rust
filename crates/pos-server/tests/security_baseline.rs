@@ -817,3 +817,116 @@ async fn security_tauri_desktop_header_auth_and_origin_isolation() {
 
     cleanup_tables(&pool).await;
 }
+
+#[tokio::test]
+async fn security_legacy_mysql_restore_and_update_channel_rbac() {
+    let Some(cfg) = DbConfig::from_env() else {
+        return;
+    };
+    let pool = connect_pool(&cfg).await.expect("connect db");
+    let mut lock_conn = pool.acquire().await.expect("acquire lock conn");
+    sqlx::query("SELECT pg_advisory_lock(7419204999)")
+        .execute(&mut *lock_conn)
+        .await
+        .expect("advisory lock");
+
+    run_migrations(&pool).await.expect("migrate");
+    seed_defaults(&pool).await.expect("seed");
+    cleanup_tables(&pool).await;
+
+    // 1. NUL bytes in backup SQL must be rejected.
+    let nul_res = pos_db::restore_sql_backup(&pool, "BEGIN;\0COMMIT;").await;
+    assert!(nul_res.is_err());
+
+    // 2. SQL injection inside legacy MySQL string values must remain literal data,
+    //    and non-whitelisted tables must be completely ignored while RBAC survives intact.
+    let perms_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM permissions")
+        .fetch_one(&pool)
+        .await
+        .expect("perms before");
+
+    let evil_legacy = r#"-- POS Database Backup
+SET FOREIGN_KEY_CHECKS=0;
+DROP TABLE permissions;
+INSERT INTO `branches` (`id`, `name`, `is_active`) VALUES ('1', 'الفرع الرئيسي', '1');
+INSERT INTO `categories` (`id`, `name`) VALUES ('1', '''); DROP TABLE users; --');
+INSERT INTO `unknown_exploit_table` (`id`, `payload`) VALUES ('1', 'pwned');
+"#;
+    pos_db::restore_sql_backup(&pool, evil_legacy)
+        .await
+        .expect("sanitized legacy import");
+
+    let perms_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM permissions")
+        .fetch_one(&pool)
+        .await
+        .expect("perms after");
+    assert_eq!(perms_before, perms_after);
+
+    let cat_name: String = sqlx::query_scalar("SELECT name FROM categories WHERE id = 1")
+        .fetch_one(&pool)
+        .await
+        .expect("cat name");
+    assert_eq!(cat_name, "'); DROP TABLE users; --");
+
+    // 3. Channel validation & RBAC on updates and error logs.
+    let admin_pw = "SecUpdAdmin!2026";
+    let cashier_pw = "SecUpdCash!2026";
+    sqlx::query(
+        "INSERT INTO users (name, email, password, role, branch_id, force_password_change)
+         VALUES ('مدير', 'sec_upd_admin@test.local', $1, 'admin', 1, FALSE),
+                ('كاشير', 'sec_upd_cash@test.local', $2, 'cashier', 1, FALSE)",
+    )
+    .bind(hash_password(admin_pw).expect("hash admin"))
+    .bind(hash_password(cashier_pw).expect("hash cashier"))
+    .execute(&pool)
+    .await
+    .expect("insert users");
+
+    let server_cfg = ServerConfig {
+        csrf_secret: "sec-upd-csrf-secret-0123456789abcdef".to_string(),
+        token_lifetime_secs: 3600,
+        refresh_token_lifetime_secs: 86_400,
+        secure_cookies: false,
+        rate_limit_enabled: false,
+    };
+    let app = build_router(AppState::with_db(pool.clone(), server_cfg));
+
+    let (admin_cookie, admin_xsrf) =
+        login_user(&app, "sec_upd_admin@test.local", admin_pw).await;
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/updates/channel",
+        Some(&admin_cookie),
+        Some(&admin_xsrf),
+        Some(json!({ "channel": "canary" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (cashier_cookie, cashier_xsrf) =
+        login_user(&app, "sec_upd_cash@test.local", cashier_pw).await;
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/updates/channel",
+        Some(&cashier_cookie),
+        Some(&cashier_xsrf),
+        Some(json!({ "channel": "stable" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _, _) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/admin/error-logs",
+        Some(&cashier_cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    cleanup_tables(&pool).await;
+}

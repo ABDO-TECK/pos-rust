@@ -1,11 +1,11 @@
 /**
- * clientLogger — يرسل أخطاء الفرونت إند إلى الباك إند لحفظها في ملفات اللوج.
+ * clientLogger — يرسل أخطاء الفرونت إند إلى الباك إند لحفظها في سجل الأخطاء والأحداث.
  *
  * يتم تجميع الأخطاء (batching) وإرسالها دفعة واحدة لتقليل الطلبات.
  * يتم تخزين الأخطاء مؤقتاً في ذاكرة المتصفح وإرسالها كل 5 ثوانٍ.
  */
 import axios from 'axios'
-import { getCsrfSignature } from '../api/axios'
+import { getCsrfNonce, getCsrfSignature, getDesktopAccessToken } from '../api/axios'
 
 interface ClientLogEntry {
   level: 'error' | 'warning' | 'info'
@@ -21,13 +21,21 @@ const loggerApi = axios.create({
 })
 
 loggerApi.interceptors.request.use((config) => {
-  // Use CSRF HMAC signature from the main axios module
+  // Use CSRF HMAC pair and Bearer token from the main axios module
   const sig = getCsrfSignature()
+  const nonce = getCsrfNonce()
+  const token = getDesktopAccessToken()
   if (sig && config.headers) {
     config.headers['X-XSRF-TOKEN'] = sig
   }
-  
-  // Prepend dynamic API base URL if available in Electron runtime
+  if (nonce && config.headers) {
+    config.headers['X-XSRF-NONCE'] = nonce
+  }
+  if (token && config.headers) {
+    config.headers['Authorization'] = `Bearer ${token}`
+  }
+
+  // Prepend dynamic API base URL if available in Tauri runtime
   const dynamicBase = window.API_BASE_URL
   if (dynamicBase) {
     config.baseURL = `${dynamicBase.replace(/\/+$/, '')}/api/v1`
@@ -146,6 +154,8 @@ if (typeof window !== 'undefined') {
     const url = `${rawBase}/api/v1/client-log`
     const batch = queue.splice(0, MAX_QUEUE)
     const csrfSignature = getCsrfSignature()
+    const csrfNonce = getCsrfNonce()
+    const token = getDesktopAccessToken()
     void fetch(url, {
       method: 'POST',
       credentials: 'include',
@@ -153,6 +163,8 @@ if (typeof window !== 'undefined') {
       headers: {
         'Content-Type': 'application/json',
         ...(csrfSignature ? { 'X-XSRF-TOKEN': csrfSignature } : {}),
+        ...(csrfNonce ? { 'X-XSRF-NONCE': csrfNonce } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify({ logs: batch }),
     }).catch(() => {

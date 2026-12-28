@@ -3,6 +3,25 @@ interface ElectronAPI {
   getQZCert: () => Promise<string | null>;
   signQZMessage: (data: string) => Promise<string | null>;
   backup?: {
+    save?: () => Promise<{
+      saved: boolean;
+      cancelled?: boolean;
+      path?: string | null;
+      filename?: string | null;
+      error?: string;
+    }>;
+    pickFile?: () => Promise<{
+      cancelled: boolean;
+      path?: string | null;
+      filename?: string | null;
+      size_bytes?: number;
+      error?: string;
+    }>;
+    restoreFromPath?: (path: string) => Promise<{
+      success: boolean;
+      safetyBackup?: string;
+      error?: string;
+    }>;
     restore: () => Promise<{
       success: boolean;
       cancelled?: boolean;

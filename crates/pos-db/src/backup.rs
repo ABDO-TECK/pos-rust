@@ -4,6 +4,7 @@ use pos_core::AppError;
 use sqlx::{PgPool, Row};
 
 use crate::admin::{ensure_initial_admin, InitialAdminResult};
+use crate::legacy_mysql_restore::{is_legacy_mysql_backup, restore_legacy_mysql_backup};
 use crate::seed::seed_defaults;
 use crate::verify::verify_database;
 
@@ -29,13 +30,14 @@ pub const BACKUP_TABLES: &[&str] = &[
     "supplier_ledger",
     "price_history",
     "loyalty_transactions",
+    "inventory_events",
     "audit_logs",
     "update_history",
     "update_telemetry",
 ];
 
 /// Operational tables cleared during a factory reset (RBAC & migration metadata stay intact).
-const RESET_TABLES: &[&str] = &[
+pub const RESET_TABLES: &[&str] = &[
     "loyalty_transactions",
     "price_history",
     "supplier_ledger",
@@ -154,7 +156,7 @@ pub async fn export_sql_backup(pool: &PgPool) -> Result<String, AppError> {
     Ok(dump)
 }
 
-/// Restores a PostgreSQL SQL backup string and verifies schema integrity afterward.
+/// Restores a PostgreSQL or legacy MySQL SQL backup string and verifies schema integrity.
 pub async fn restore_sql_backup(pool: &PgPool, sql: &str) -> Result<(), AppError> {
     if sql.trim().is_empty() {
         return Err(AppError::Validation(
@@ -165,6 +167,15 @@ pub async fn restore_sql_backup(pool: &PgPool, sql: &str) -> Result<(), AppError
         return Err(AppError::Validation(
             "حجم ملف النسخة الاحتياطية يتجاوز الحد المسموح (64 MB)".to_string(),
         ));
+    }
+    if sql.contains('\0') {
+        return Err(AppError::Validation(
+            "ملف النسخة الاحتياطية يحتوي على بايتات غير صالحة".to_string(),
+        ));
+    }
+
+    if is_legacy_mysql_backup(sql) {
+        return restore_legacy_mysql_backup(pool, sql).await;
     }
 
     sqlx::raw_sql(sql)

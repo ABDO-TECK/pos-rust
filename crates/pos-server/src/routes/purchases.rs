@@ -17,6 +17,7 @@ use sqlx::{Postgres, Transaction};
 
 use crate::error::ApiError;
 use crate::middleware::auth::{require_pool, AuthContext};
+use crate::routes::{parse_opt_bool, parse_opt_i64};
 use crate::state::AppState;
 
 fn max_money() -> Decimal {
@@ -29,8 +30,8 @@ fn max_qty() -> Decimal {
 
 #[derive(Debug, Deserialize)]
 pub struct SinglePurchasePayload {
-    pub supplier_id: Option<i64>,
-    pub product_id: Option<i64>,
+    pub supplier_id: Option<Value>,
+    pub product_id: Option<Value>,
     pub quantity: Option<Value>,
     pub cost: Option<Value>,
     pub notes: Option<String>,
@@ -38,21 +39,21 @@ pub struct SinglePurchasePayload {
 
 #[derive(Debug, Deserialize)]
 pub struct BulkPurchaseItemPayload {
-    pub product_id: Option<i64>,
+    pub product_id: Option<Value>,
     pub quantity: Option<Value>,
     pub cost: Option<Value>,
-    pub update_cost: Option<bool>,
+    pub update_cost: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct BulkPurchasePayload {
-    pub supplier_id: Option<i64>,
+    pub supplier_id: Option<Value>,
     pub items: Option<Vec<BulkPurchaseItemPayload>>,
     pub discount: Option<Value>,
     pub shipping_cost: Option<Value>,
     pub payment_type: Option<String>,
     pub deposit: Option<Value>,
-    pub replace_invoice_id: Option<i64>,
+    pub replace_invoice_id: Option<Value>,
     pub notes: Option<String>,
     pub driver_name: Option<String>,
     pub vehicle_number: Option<String>,
@@ -391,12 +392,16 @@ pub async fn create_single(
 ) -> Result<Response, ApiError> {
     auth.require_permission(&state, PERM_PURCHASES_CREATE)
         .await?;
-    let supplier_id = payload.supplier_id.filter(|&id| id > 0).ok_or_else(|| {
-        ApiError::validation("المورد مطلوب", json!({ "supplier_id": ["Required"] }))
-    })?;
-    let product_id = payload.product_id.filter(|&id| id > 0).ok_or_else(|| {
-        ApiError::validation("المنتج مطلوب", json!({ "product_id": ["Required"] }))
-    })?;
+    let supplier_id = parse_opt_i64(payload.supplier_id.as_ref(), "supplier_id")?
+        .filter(|&id| id > 0)
+        .ok_or_else(|| {
+            ApiError::validation("المورد مطلوب", json!({ "supplier_id": ["Required"] }))
+        })?;
+    let product_id = parse_opt_i64(payload.product_id.as_ref(), "product_id")?
+        .filter(|&id| id > 0)
+        .ok_or_else(|| {
+            ApiError::validation("المنتج مطلوب", json!({ "product_id": ["Required"] }))
+        })?;
     let quantity = parse_dec(
         payload.quantity.as_ref(),
         "quantity",
@@ -634,9 +639,11 @@ pub async fn create_bulk(
 ) -> Result<Response, ApiError> {
     auth.require_permission(&state, PERM_PURCHASES_CREATE)
         .await?;
-    let supplier_id = payload.supplier_id.filter(|&id| id > 0).ok_or_else(|| {
-        ApiError::validation("المورد مطلوب", json!({ "supplier_id": ["Required"] }))
-    })?;
+    let supplier_id = parse_opt_i64(payload.supplier_id.as_ref(), "supplier_id")?
+        .filter(|&id| id > 0)
+        .ok_or_else(|| {
+            ApiError::validation("المورد مطلوب", json!({ "supplier_id": ["Required"] }))
+        })?;
 
     let raw_items = payload.items.unwrap_or_default();
     if raw_items.is_empty() || raw_items.len() > 500 {
@@ -650,7 +657,10 @@ pub async fn create_bulk(
     let mut validated_items = Vec::with_capacity(raw_items.len());
     let mut subtotal = Decimal::ZERO;
     for (idx, item) in raw_items.into_iter().enumerate() {
-        let Some(pid) = item.product_id.filter(|&id| id > 0) else {
+        let Some(pid) =
+            parse_opt_i64(item.product_id.as_ref(), &format!("items.{idx}.product_id"))?
+                .filter(|&id| id > 0)
+        else {
             return Err(ApiError::validation(
                 "معرّف المنتج غير صالح",
                 json!({ format!("items.{idx}.product_id"): ["Must be > 0"] }),
@@ -689,14 +699,13 @@ pub async fn create_bulk(
                 json!({ format!("items.{idx}.cost"): ["Exceeds max"] }),
             ));
         }
+        let update_cost = parse_opt_bool(
+            item.update_cost.as_ref(),
+            &format!("items.{idx}.update_cost"),
+        )?
+        .unwrap_or(false);
         subtotal += line_total;
-        validated_items.push((
-            pid,
-            qty,
-            cost,
-            line_total,
-            item.update_cost.unwrap_or(false),
-        ));
+        validated_items.push((pid, qty, cost, line_total, update_cost));
     }
 
     let discount = parse_dec(
@@ -767,7 +776,8 @@ pub async fn create_bulk(
     let driver_name = trim_opt(payload.driver_name, 100);
     let vehicle_number = trim_opt(payload.vehicle_number, 50);
     let delivery_notes = trim_opt(payload.delivery_notes, 1000);
-    let replace_id = payload.replace_invoice_id.filter(|&id| id > 0);
+    let replace_id = parse_opt_i64(payload.replace_invoice_id.as_ref(), "replace_invoice_id")?
+        .filter(|&id| id > 0);
     let branch_id = auth.user.branch_id;
 
     let pool = require_pool(&state)?;

@@ -10,16 +10,17 @@ use pos_db::{
     LoyaltyTransactionRecord, RedeemLoyaltyParams, RedeemLoyaltyResult,
 };
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::error::ApiError;
 use crate::middleware::auth::{require_pool, AuthContext};
+use crate::routes::{parse_opt_i32, parse_opt_i64};
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize)]
 pub struct RedeemPayload {
-    pub points: Option<i32>,
-    pub invoice_id: Option<i64>,
+    pub points: Option<Value>,
+    pub invoice_id: Option<Value>,
 }
 
 /// `GET /api/v1/loyalty/status` — returns whether loyalty is enabled and its conversion rates.
@@ -58,13 +59,14 @@ pub async fn redeem(
     Json(payload): Json<RedeemPayload>,
 ) -> Result<Json<ApiResponse<RedeemLoyaltyResult>>, ApiError> {
     auth.require_permission(&state, PERM_LOYALTY_REDEEM).await?;
-    let points = payload.points.unwrap_or(0);
+    let points = parse_opt_i32(payload.points.as_ref(), "points")?.unwrap_or(0);
     if points <= 0 {
         return Err(ApiError::validation(
             "عدد النقاط غير صالح",
             json!({ "points": ["Points must be greater than zero"] }),
         ));
     }
+    let invoice_id = parse_opt_i64(payload.invoice_id.as_ref(), "invoice_id")?;
 
     let pool = require_pool(&state)?;
     let result = redeem_loyalty_points(
@@ -73,7 +75,7 @@ pub async fn redeem(
             branch_id: auth.user.branch_id,
             customer_id,
             points,
-            invoice_id: payload.invoice_id,
+            invoice_id,
             actor_id: Some(auth.user.id),
             ip_address: Some(auth.client_ip()),
         },

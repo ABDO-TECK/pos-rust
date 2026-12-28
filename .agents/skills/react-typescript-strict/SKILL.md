@@ -21,7 +21,10 @@ Synthesizes `vercel-labs/agent-skills` (`react-best-practices`) and TypeScript s
    - Do not store passwords or sensitive secrets in `localStorage`.
    - Keep POS cashier cart updates snappy: avoid unnecessary full-list re-renders, memoize derived totals safely, and keep bundle size lean.
    - Preserve Arabic (`ar`) and English (`en`) translation keys via `react-i18next` — never hardcode untranslated UI text in new components.
-4. **Verification Gate (Local + CI):**
+4. **Zero-Regression & Sibling Form Audit (Constitution Law 8):**
+   - When fixing a form payload or response-shape mismatch in one page, check sibling forms across all pages so nothing silently fails or regresses.
+   - Keep Desktop (Tauri IPC) and browser/LAN fallbacks working together cleanly.
+5. **Verification Gate (Local + CI):**
    - `npm run check:version`
    - `npm run frontend:typecheck`
    - `npm run frontend:build`

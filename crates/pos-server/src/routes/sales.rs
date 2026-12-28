@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 use crate::error::ApiError;
 use crate::middleware::auth::{require_pool, AuthContext};
+use crate::routes::parse_opt_i64;
 use crate::state::AppState;
 
 const ALLOWED_PAYMENT_METHODS: &[&str] = &[
@@ -63,7 +64,7 @@ pub struct NewCustomerPayload {
 
 #[derive(Debug, Deserialize)]
 pub struct SaleItemPayload {
-    pub product_id: Option<i64>,
+    pub product_id: Option<Value>,
     pub quantity: Option<Value>,
     pub price: Option<Value>,
 }
@@ -75,9 +76,9 @@ pub struct SalePayload {
     pub payment_method: Option<String>,
     pub discount: Option<Value>,
     pub amount_paid: Option<Value>,
-    pub customer_id: Option<i64>,
+    pub customer_id: Option<Value>,
     pub new_customer: Option<NewCustomerPayload>,
-    pub invoice_id: Option<i64>,
+    pub invoice_id: Option<Value>,
     pub status: Option<String>,
     pub driver_name: Option<String>,
     pub vehicle_number: Option<String>,
@@ -482,7 +483,10 @@ fn validate_sale_payload(
     let mut items = Vec::with_capacity(raw_items.len());
     let mut canonical_items = Vec::with_capacity(raw_items.len());
     for (idx, item) in raw_items.into_iter().enumerate() {
-        let Some(product_id) = item.product_id.filter(|&id| id > 0) else {
+        let Some(product_id) =
+            parse_opt_i64(item.product_id.as_ref(), &format!("items.{idx}.product_id"))?
+                .filter(|&id| id > 0)
+        else {
             return Err(ApiError::validation(
                 "بيانات المنتج غير صالحة",
                 json!({ format!("items.{idx}.product_id"): ["Must be a positive integer"] }),
@@ -559,7 +563,8 @@ fn validate_sale_payload(
         max_money(),
     )?;
 
-    let customer_id = payload.customer_id.filter(|&id| id > 0);
+    let customer_id = parse_opt_i64(payload.customer_id.as_ref(), "customer_id")?
+        .filter(|&id| id > 0);
     let new_customer = match payload.new_customer {
         Some(nc) => {
             if customer_id.is_some() {
@@ -583,7 +588,9 @@ fn validate_sale_payload(
         None => None,
     };
 
-    let replace_invoice_id = match (path_invoice_id, payload.invoice_id.filter(|&id| id > 0)) {
+    let payload_invoice_id =
+        parse_opt_i64(payload.invoice_id.as_ref(), "invoice_id")?.filter(|&id| id > 0);
+    let replace_invoice_id = match (path_invoice_id, payload_invoice_id) {
         (Some(p_id), Some(b_id)) if p_id != b_id => {
             return Err(ApiError::validation(
                 "معرّف الفاتورة غير متطابق",

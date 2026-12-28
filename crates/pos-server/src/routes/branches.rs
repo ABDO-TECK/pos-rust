@@ -7,11 +7,12 @@ use pos_core::permissions::{PERM_BRANCHES_CREATE, PERM_BRANCHES_UPDATE, PERM_BRA
 use pos_core::ApiResponse;
 use pos_db::log_audit_in_tx;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::FromRow;
 
 use crate::error::ApiError;
 use crate::middleware::auth::{require_pool, AuthContext};
+use crate::routes::parse_opt_bool;
 use crate::state::AppState;
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -29,7 +30,7 @@ pub struct BranchPayload {
     pub name: Option<String>,
     pub address: Option<String>,
     pub phone: Option<String>,
-    pub is_active: Option<bool>,
+    pub is_active: Option<Value>,
 }
 
 pub async fn index(
@@ -67,6 +68,7 @@ pub async fn store(
         ));
     }
 
+    let is_active = parse_opt_bool(payload.is_active.as_ref(), "is_active")?.unwrap_or(true);
     let pool = require_pool(&state)?;
     let mut tx = pool
         .begin()
@@ -81,7 +83,7 @@ pub async fn store(
     .bind(&name)
     .bind(payload.address.as_deref())
     .bind(payload.phone.as_deref())
-    .bind(payload.is_active.unwrap_or(true))
+    .bind(is_active)
     .fetch_one(&mut *tx)
     .await
     .map_err(|err| ApiError::from(pos_core::AppError::Database(err.to_string())))?;
@@ -126,6 +128,7 @@ pub async fn update(
         ));
     }
 
+    let is_active = parse_opt_bool(payload.is_active.as_ref(), "is_active")?;
     let pool = require_pool(&state)?;
     let mut tx = pool
         .begin()
@@ -143,7 +146,7 @@ pub async fn update(
     .bind(&name)
     .bind(payload.address.as_deref())
     .bind(payload.phone.as_deref())
-    .bind(payload.is_active)
+    .bind(is_active)
     .bind(id)
     .execute(&mut *tx)
     .await

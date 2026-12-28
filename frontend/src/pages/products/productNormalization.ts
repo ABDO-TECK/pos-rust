@@ -35,9 +35,13 @@ export function normalizeProductPayload(form: ProductFormState) {
   const { barcodes: _b, barcode: _old, ...rest } = form
   return {
     ...rest,
-    category_id: rest.category_id === '' || rest.category_id == null ? null : rest.category_id,
+    category_id: rest.category_id === '' || rest.category_id == null ? null : Number(rest.category_id),
+    price: rest.price === '' || rest.price == null ? 0 : Number(rest.price),
     quantity: rest.quantity === '' || rest.quantity == null ? 0 : Number(rest.quantity),
     cost: rest.cost === '' || rest.cost == null ? 0 : Number(rest.cost),
+    units_per_box: rest.units_per_box == null || String(rest.units_per_box) === ''
+      ? 1
+      : Math.max(1, Number(rest.units_per_box) || 1),
     low_stock_threshold: rest.low_stock_threshold === '' || rest.low_stock_threshold == null ? 5 : Number(rest.low_stock_threshold),
     sizes: (rest.sizes || []).map((s: any) => ({
       ...s,
