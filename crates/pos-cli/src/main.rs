@@ -456,7 +456,7 @@ async fn run_smoke_embedded(root: PathBuf, cycles: usize) -> Result<serde_json::
         .map_err(|err| format!("ensure_dirs failed: {err}"))?;
 
     // 1. Cold start + full bootstrap (initdb -> pos_db -> migrate -> seed -> admin -> jobs)
-    let mut pg1 = ManagedPostgres::start(&paths)?;
+    let pg1 = ManagedPostgres::start(&paths)?;
     if *pg1.mode() != PostgresMode::Embedded {
         return Err(format!("expected embedded mode, got {:?}", pg1.mode()));
     }
