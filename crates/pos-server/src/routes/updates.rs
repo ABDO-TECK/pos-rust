@@ -741,6 +741,12 @@ pub async fn recovery_diagnose(
             "problem_detected": !report.ok,
             "recommended_action": if report.ok { "none" } else { "clear" },
             "message": message,
+            "version": APP_VERSION,
+            "schema_ok": report.ok,
+            "missing_tables": report.missing_tables,
+            "missing_triggers": report.missing_triggers,
+            "backups_count": snapshots.len(),
+            "latest_backup": snapshots.first(),
             "details": {
                 "version": APP_VERSION,
                 "schema_ok": report.ok,
