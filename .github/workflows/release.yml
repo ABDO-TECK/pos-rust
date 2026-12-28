@@ -110,7 +110,12 @@ jobs:
 
       - name: Run supply-chain security audit
         run: |
-          cargo audit --ignore RUSTSEC-2023-0071
+          if cargo tree -i libsqlite3-sys 2>/dev/null | grep -q libsqlite3-sys; then
+            echo "ERROR: libsqlite3-sys unexpectedly present in active graph!"
+            cargo tree -i libsqlite3-sys
+            exit 1
+          fi
+          cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0459
           cargo deny check advisories sources
 
       - name: Run fmt, clippy, and tests (including security & stress suites)

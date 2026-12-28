@@ -371,7 +371,11 @@ async fn security_baseline_enforces_auth_csrf_rbac_tokens_sqli_and_validation() 
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "first refresh failed: {refresh_body}");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "first refresh failed: {refresh_body}"
+    );
     let rotated_cookie = merge_cookies(&admin_cookie, &refresh_headers);
 
     // Replay the OLD refresh cookie -> must be rejected with 401.
@@ -384,7 +388,11 @@ async fn security_baseline_enforces_auth_csrf_rbac_tokens_sqli_and_validation() 
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "replayed refresh must 401");
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "replayed refresh must 401"
+    );
 
     // 5. SQL injection resilience across auth, catalog search, barcode, and customers.
     let sqli_payloads = [
